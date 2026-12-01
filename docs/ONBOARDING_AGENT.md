@@ -113,7 +113,7 @@ Agent 项目里与平台冲突的重依赖。
 ### 1. 建一个独立集成目录
 
 ```text
-C:\work\my_agent_eval
+<path-to-integration>/
 ├── my_agent_adapter.py
 ├── testcases\
 │   └── smoke.yaml
@@ -163,12 +163,12 @@ return AgentResult(output=result.answer, trajectory=trajectory)
 环境变量方式：
 
 ```powershell
-$env:AGENT_EXTRA_PATH = "C:\work\my_agent_eval"
+$env:AGENT_EXTRA_PATH = "<path-to-integration>"
 $env:AGENT_PATH = "my_agent_adapter:MyAgent"
-$env:CASES_DIR = "C:\work\my_agent_eval\testcases"
-$env:RESULTS_DIR = "C:\work\my_agent_eval\results"
+$env:CASES_DIR = "<path-to-integration>/testcases"
+$env:RESULTS_DIR = "<path-to-integration>/results"
 
-cd D:\auto_test
+cd VeriAgent
 .\run_ui.bat
 ```
 
@@ -176,7 +176,7 @@ cd D:\auto_test
 
 - 接入方式选 **Python 模块**
 - 填 Python 模块路径：`my_agent_adapter:MyAgent`
-- 填外部集成路径：`C:\work\my_agent_eval`
+- 填外部集成路径：`<path-to-integration>`
 - 在“平台设置”里填用例目录
 - 保存后点“测试 Agent 连接”
 
@@ -248,7 +248,7 @@ my_agent_eval\
 AgentQA 的独立接入示例在：
 
 ```text
-C:\Users\ES\Desktop\AgentQA\evaluation
+<path-to-AgentQA>/evaluation
 ```
 
 它不是平台内置代码，而是“外部 Agent 接入平台”的一个完整参考。

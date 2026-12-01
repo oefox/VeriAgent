@@ -7,7 +7,7 @@ UI 支持中文/English 切换。
 ## 目录结构
 
 ```text
-D:\auto_test
+VeriAgent/
 ├── agent_eval/            # 框架核心包
 │   ├── agent.py           # Agent 协议 + DemoAgent 示例
 │   ├── cases.py           # 用例模型 + YAML/JSON 加载
@@ -30,10 +30,12 @@ D:\auto_test
 
 ## 环境
 
+以下命令中的 `VeriAgent` 指 clone 出来的仓库目录名，请按实际目录替换。
+
 从 GitHub 克隆后创建虚拟环境：
 
 ```powershell
-cd D:\auto_test
+cd VeriAgent
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
@@ -52,7 +54,7 @@ python -m pip install -r requirements.txt
 项目根目录已提供两个启动脚本，直接运行即可：
 
 ```powershell
-cd D:\auto_test
+cd VeriAgent
 .\run_smoke.bat                 # 离线冒烟
 .\run_eval.bat                  # LLM 评测（默认 eval.yaml）
 .\run_eval.bat smoke.yaml       # 指定用例文件
@@ -75,7 +77,7 @@ streamlit run ui/app.py
 ### 可视化界面（Streamlit MVP）
 
 ```powershell
-cd D:\auto_test
+cd VeriAgent
 .\run_ui.bat
 ```
 
@@ -96,8 +98,8 @@ cd D:\auto_test
 历史页支持**运行对比**：选一个基线运行和一个候选运行，按“用例 + 指标”对齐，
 显示分数变化、通过率变化、提升/回归指标，并可导出对比 CSV。
 
-评测模型的 Key 只写入本机 `.env`，界面会脱敏显示。MVP 目前是单机版：运行是同步的，
-没有登录/权限，也不支持中途取消长任务；这些留到产品化阶段再做。
+评测模型的 Key 只写入本机 `.env`，界面会脱敏显示。MVP 目前是单机版：没有登录/权限，
+任务支持后台运行和取消；取消会在当前用例或指标返回后生效。
 
 评测外部 Agent（例如 AgentQA）时，使用对应集成目录的启动脚本；平台本身不内置
 任何具体 Agent 的适配器或用例。
@@ -105,7 +107,7 @@ cd D:\auto_test
 1. 配置评测 LLM（裁判模型）：
 
 ```powershell
-Copy-Item D:\auto_test\.env.example D:\auto_test\.env
+Copy-Item .env.example .env
 # 编辑 .env，填 EVAL_PROVIDER / EVAL_API_KEY / EVAL_MODEL
 ```
 
@@ -115,7 +117,7 @@ Copy-Item D:\auto_test\.env.example D:\auto_test\.env
 2. 离线冒烟（无需任何 Key，先验证框架本身）：
 
 ```powershell
-cd D:\auto_test
+cd VeriAgent
 .\.venv\Scripts\python.exe -m pytest tests/test_smoke.py -v
 ```
 
@@ -213,8 +215,8 @@ AGENT_HTTP_TOOLS_FIELD=data.tool_calls
 
 ```text
 AGENT_PATH=my_integration:MyAgent
-AGENT_EXTRA_PATH=C:\path\to\integration      # 多个目录用分号 ; 分隔
-CASES_DIR=C:\path\to\integration\testcases
+AGENT_EXTRA_PATH=<path-to-integration>       # 多个目录用系统路径分隔符
+CASES_DIR=<path-to-integration>/testcases
 ```
 
 平台会把 `AGENT_EXTRA_PATH` 加入 import 路径，并从 `CASES_DIR` 读取用例。
@@ -223,7 +225,7 @@ CASES_DIR=C:\path\to\integration\testcases
 AgentQA 的评测资产位于 AgentQA 项目自己的 `evaluation/` 目录：
 
 ```text
-C:\Users\ES\Desktop\AgentQA\evaluation
+<path-to-AgentQA>/evaluation
 ├── agentqa_agent.py
 ├── testcases/
 ├── start_agentqa.bat

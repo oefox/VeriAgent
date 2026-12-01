@@ -1,11 +1,11 @@
 # 发布 VeriAgent 到 GitHub
 
-本文以 `D:\auto_test` 为例。不要提交 `.env`、`.venv`、`results/`、日志或密钥。
+以下命令在 VeriAgent 仓库根目录执行。不要提交 `.env`、`.venv`、`results/`、日志或密钥。
 
 ## 1. 上传前检查
 
 ```powershell
-cd D:\auto_test
+cd VeriAgent
 
 git init
 git branch -M main
@@ -57,7 +57,7 @@ https://github.com/<your-name>/VeriAgent.git
 HTTPS：
 
 ```powershell
-cd D:\auto_test
+cd VeriAgent
 git remote add origin https://github.com/<your-name>/VeriAgent.git
 git push -u origin main
 ```
@@ -83,7 +83,7 @@ gh auth login
 创建并推送：
 
 ```powershell
-cd D:\auto_test
+cd VeriAgent
 gh repo create VeriAgent --private --source=. --remote=origin --push
 ```
 
