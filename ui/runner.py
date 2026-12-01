@@ -10,7 +10,6 @@ from agent_eval.agent import Agent
 from agent_eval.cases import EvalCase
 from agent_eval.harness import AgentHarness
 from agent_eval.metrics import TRACE_METRICS, build_metric
-from agent_eval.trajectory import flatten_trace
 
 ProgressCallback = Callable[[int, int, str], None]
 
@@ -38,9 +37,11 @@ def run_cases(
             progress_cb(index - 1, total, f"开始：{case.name}")
         started = time.perf_counter()
         agent_error: str | None = None
+        execution = None
         test_case = None
         try:
-            test_case = harness.run_case(case)
+            execution = harness.execute_case(case)
+            test_case = execution.test_case
         except Exception as exc:
             agent_error = f"{type(exc).__name__}: {exc}"
 
@@ -198,26 +199,37 @@ def run_cases(
                 "input": case.input,
                 "case_snapshot": case.model_dump(mode="json"),
                 "actual_output": (
-                    test_case.actual_output if test_case is not None else None
+                    execution.actual_output if execution is not None else None
                 ),
                 "expected_output": case.expected_output,
+                "expected_outcome": case.expected_outcome,
+                "mode": "multi_turn" if case.is_multi_turn else "single_turn",
+                "conversation": (
+                    execution.conversation if execution is not None else []
+                ),
+                "adapter_mode": (
+                    execution.adapter_mode if execution is not None else None
+                ),
+                "adapter_warning": (
+                    execution.adapter_warning
+                    if execution is not None
+                    else None
+                ),
                 "success": case_success,
                 "agent_error": agent_error,
                 "metrics": metric_rows,
                 "trace": (
-                    getattr(test_case, "_trace_dict", None)
-                    if test_case is not None
-                    else None
+                    execution.trace if execution is not None else None
                 ),
                 "trajectory": (
-                    flatten_trace(getattr(test_case, "_trace_dict", None))
-                    if test_case is not None
+                    execution.trajectory
+                    if execution is not None
                     else []
                 ),
                 "metadata": (
-                    test_case.metadata
-                    if test_case is not None
-                    else None
+                    execution.metadata
+                    if execution is not None
+                    else {}
                 ),
                 "elapsed": round(time.perf_counter() - started, 3),
         }

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_eval.cases import load_cases
+from agent_eval.cases import EvalCase, MetricSpec, load_cases
 from streamlit.testing.v1 import AppTest
 
 import ui.preferences as preferences
+from ui.cases_io import save_cases_yaml
 from ui.templates import generate_integration_files
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,13 +20,16 @@ def test_generate_python_integration(tmp_path):
     adapter = tmp_path / "agent_adapter.py"
     smoke = tmp_path / "testcases" / "smoke.yaml"
     eval_cases = tmp_path / "testcases" / "eval.yaml"
+    memory_cases = tmp_path / "testcases" / "memory.yaml"
     assert adapter.exists()
     assert smoke.exists()
     assert eval_cases.exists()
+    assert memory_cases.exists()
     assert adapter in created
     assert "AgentResult" in adapter.read_text(encoding="utf-8")
     assert load_cases(smoke)[0].metrics[0].name == "pattern_match"
     assert load_cases(eval_cases)[0].metrics[0].name == "answer_relevancy"
+    assert load_cases(memory_cases)[0].conversation
     assert (tmp_path / "results").is_dir()
 
 
@@ -72,3 +76,79 @@ def test_quickstart_does_not_duplicate_configuration(tmp_path, monkeypatch):
         app.sidebar.radio[0].set_value(page_label).run()
         [button for button in app.button if button.label == label][0].click().run()
         assert [header.value for header in app.header] == [expected_header]
+
+
+def test_cases_page_renders_multi_turn_fields(tmp_path, monkeypatch):
+    cases_dir = tmp_path / "cases"
+    cases_dir.mkdir(parents=True)
+    save_cases_yaml(
+        cases_dir / "memory.yaml",
+        [
+            EvalCase(
+                id="memory-001",
+                name="Memory",
+                conversation=["My name is Alex", "What is my name?"],
+                metrics=[
+                    MetricSpec(name="knowledge_retention")
+                ],
+            )
+        ],
+    )
+    monkeypatch.setenv(
+        "VERIAGENT_PROJECTS_DIR", str(tmp_path / "profiles")
+    )
+    monkeypatch.setenv("VERIAGENT_PROJECT", "default")
+    monkeypatch.setenv("CASES_DIR", str(cases_dir))
+    monkeypatch.setenv("UI_LANG", "zh")
+    monkeypatch.setattr(
+        preferences,
+        "PREFERENCES_PATH",
+        tmp_path / "ui_preferences.json",
+    )
+
+    app = AppTest.from_file(ROOT / "ui" / "app.py", default_timeout=60)
+    app.run()
+    app.sidebar.radio[0].set_value("用例").run()
+
+    assert not list(app.exception)
+    assert [header.value for header in app.header] == ["用例"]
+    assert any(
+        "多轮记忆指标" in caption.value for caption in app.caption
+    )
+
+
+def test_run_page_preflights_multi_turn_case(tmp_path, monkeypatch):
+    cases_dir = tmp_path / "cases"
+    cases_dir.mkdir(parents=True)
+    save_cases_yaml(
+        cases_dir / "memory.yaml",
+        [
+            EvalCase(
+                id="memory-001",
+                name="Memory",
+                conversation=["My name is Alex", "What is my name?"],
+                metrics=[
+                    MetricSpec(name="knowledge_retention")
+                ],
+            )
+        ],
+    )
+    monkeypatch.setenv(
+        "VERIAGENT_PROJECTS_DIR", str(tmp_path / "profiles")
+    )
+    monkeypatch.setenv("VERIAGENT_PROJECT", "default")
+    monkeypatch.setenv("CASES_DIR", str(cases_dir))
+    monkeypatch.setenv("UI_LANG", "zh")
+    monkeypatch.setattr(
+        preferences,
+        "PREFERENCES_PATH",
+        tmp_path / "ui_preferences.json",
+    )
+
+    app = AppTest.from_file(ROOT / "ui" / "app.py", default_timeout=60)
+    app.run()
+    app.sidebar.radio[0].set_value("运行").run()
+
+    assert not list(app.exception)
+    assert [header.value for header in app.header] == ["运行"]
+    assert app.button

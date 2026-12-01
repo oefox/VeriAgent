@@ -33,7 +33,12 @@ class MetricSpec(BaseModel):
 class EvalCase(BaseModel):
     id: str | None = None
     name: str
-    input: str
+    input: str = ""
+    conversation: list[str] = Field(default_factory=list)
+    scenario: str | None = None
+    chatbot_role: str | None = None
+    user_description: str | None = None
+    expected_outcome: str | None = None
     expected_output: str | None = None
     context: list[str] = Field(default_factory=list)
     retrieval_context: list[str] = Field(default_factory=list)
@@ -46,7 +51,21 @@ class EvalCase(BaseModel):
     def assign_default_id(self):
         if not self.id:
             self.id = make_case_id(self.name)
+        conversation = [str(turn).strip() for turn in self.conversation]
+        if any(not turn for turn in conversation):
+            raise ValueError("conversation turns must not be empty")
+        self.conversation = conversation
+        if self.conversation:
+            self.input = self.conversation[0]
         return self
+
+    @property
+    def is_multi_turn(self) -> bool:
+        return bool(self.conversation)
+
+    @property
+    def user_turns(self) -> list[str]:
+        return self.conversation if self.conversation else [self.input]
 
 
 def load_cases(path: str | Path) -> list[EvalCase]:

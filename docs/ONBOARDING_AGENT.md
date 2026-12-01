@@ -20,7 +20,7 @@ VeriAgent 不要求把 Agent 源码搬进来。你只需要把“怎么调用这
 平台会 POST：
 
 ```json
-{"input": "用户问题"}
+{"input": "用户问题", "thread_id": "同一条会话的稳定 ID"}
 ```
 
 最简单的返回：
@@ -64,6 +64,7 @@ def chat(body: dict):
 - 响应回答路径：`output`
 - 响应上下文路径：`retrieval_context`
 - 响应工具路径：`tools_called`
+- 多轮会话字段：例如 `thread_id`（按被测 API 的字段名填写）
 - 如果有鉴权，填 Bearer Token
 - 点“保存 Agent 配置”，再点“测试 Agent 连接”
 
@@ -145,6 +146,33 @@ class MyAgent:
         )
 ```
 
+### 3. 需要记忆评测时实现会话方法
+
+优先实现 `run_conversation`，让客户端对一个用户用例只创建一个上游会话：
+
+```python
+def run_conversation(self, queries: list[str]) -> list[AgentResult]:
+    session = my_agent_client.open_conversation()
+    return [
+        self._to_agent_result(session.chat(query))
+        for query in queries
+    ]
+```
+
+或者实现 `run_turn`，并始终复用平台传入的 ID：
+
+```python
+def run_turn(
+    self, query: str, conversation_id: str
+) -> AgentResult:
+    return self._to_agent_result(
+        my_agent_client.chat(
+            query,
+            thread_id=conversation_id,
+        )
+    )
+```
+
 如果有步骤轨迹，再返回：
 
 ```python
@@ -158,7 +186,7 @@ trajectory = [
 return AgentResult(output=result.answer, trajectory=trajectory)
 ```
 
-### 3. 配置平台
+### 4. 配置平台
 
 推荐先在侧边栏“快速开始”创建项目。它会创建 `projects/<name>.yaml`；
 Agent/模型配置仍然在“配置”页完成：
@@ -205,7 +233,9 @@ Key 只会写入平台本机 `.env`，界面会脱敏显示；provider/model 写
 2. 再配置评测模型，跑 `answer_relevancy` / `task_completion`。
 3. 如果 Agent 支持工具，再加 `tool_correctness`。
 4. 如果 Agent 返回轨迹，再加 `step_efficiency` / `agent_loop_detection`。
-5. 最后在历史页建立基线，后续改 Prompt/模型时做运行对比。
+5. 如果 Agent 支持会话，再跑 `knowledge_retention` /
+   `conversation_completeness`。
+6. 最后在历史页建立基线，后续改 Prompt/模型时做运行对比。
 
 ## 隔离建议
 
@@ -247,6 +277,16 @@ my_agent_eval\
 **LLM 指标不可用**
 
 到“配置”页确认评测模型 Key 和模型名；离线冒烟不需要评测模型。
+
+**用例和运行模式不匹配**
+
+单轮用例不能使用 `knowledge_retention` 等会话指标；多轮用例也不能直接使用
+`answer_relevancy` 等单轮指标。检查用例里的 `conversation` 和指标类型。
+
+**第二轮忘记第一轮**
+
+确认适配器实现了 `run_conversation` 或 `run_turn`；如使用 `run_turn`，检查每轮
+上游请求的 thread/session ID 是否完全相同，并确认没有跨用例复用同一个会话。
 
 ## 参考实现
 

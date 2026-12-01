@@ -10,16 +10,21 @@ from deepeval.metrics import (
     ContextualPrecisionMetric,
     ContextualRecallMetric,
     ContextualRelevancyMetric,
+    ConversationCompletenessMetric,
     ExactMatchMetric,
     FaithfulnessMetric,
     HallucinationMetric,
+    KnowledgeRetentionMetric,
     PatternMatchMetric,
     PlanAdherenceMetric,
     PlanQualityMetric,
+    RoleAdherenceMetric,
     StepEfficiencyMetric,
     SummarizationMetric,
     TaskCompletionMetric,
+    TopicAdherenceMetric,
     ToolCorrectnessMetric,
+    TurnRelevancyMetric,
 )
 from deepeval.models import DeepEvalBaseLLM
 from deepeval.test_case import ToolCall, ToolCallParams
@@ -27,6 +32,13 @@ from deepeval.test_case import ToolCall, ToolCallParams
 from .cases import MetricSpec
 
 NO_LLM_METRICS = {"exact_match", "pattern_match", "agent_loop_detection"}
+CONVERSATIONAL_METRICS = {
+    "knowledge_retention",
+    "conversation_completeness",
+    "role_adherence",
+    "topic_adherence",
+    "turn_relevancy",
+}
 LLM_METRICS = {
     "answer_relevancy",
     "faithfulness",
@@ -40,7 +52,7 @@ LLM_METRICS = {
     "step_efficiency",
     "plan_adherence",
     "plan_quality",
-}
+} | CONVERSATIONAL_METRICS
 TRACE_METRICS = {
     "agent_loop_detection",
     "step_efficiency",
@@ -194,4 +206,55 @@ def build_metric(
             threshold=threshold, model=judge_model, include_reason=True
         )
 
-    raise ValueError(f"未知指标: {name!r}，可用指标: {sorted(NO_LLM_METRICS | LLM_METRICS)}")
+    if name == "knowledge_retention":
+        _require_llm(judge_model, name)
+        return KnowledgeRetentionMetric(
+            threshold=threshold,
+            model=judge_model,
+            include_reason=True,
+            strict_mode=bool(params.get("strict_mode", False)),
+        )
+
+    if name == "conversation_completeness":
+        _require_llm(judge_model, name)
+        return ConversationCompletenessMetric(
+            threshold=threshold,
+            model=judge_model,
+            include_reason=True,
+            strict_mode=bool(params.get("strict_mode", False)),
+            window_size=int(params.get("window_size", 3)),
+        )
+
+    if name == "role_adherence":
+        _require_llm(judge_model, name)
+        return RoleAdherenceMetric(
+            threshold=threshold,
+            model=judge_model,
+            include_reason=True,
+            strict_mode=bool(params.get("strict_mode", False)),
+        )
+
+    if name == "topic_adherence":
+        _require_llm(judge_model, name)
+        return TopicAdherenceMetric(
+            relevant_topics=list(params.get("relevant_topics") or []),
+            threshold=threshold,
+            model=judge_model,
+            include_reason=True,
+            strict_mode=bool(params.get("strict_mode", False)),
+        )
+
+    if name == "turn_relevancy":
+        _require_llm(judge_model, name)
+        return TurnRelevancyMetric(
+            threshold=threshold,
+            model=judge_model,
+            include_reason=True,
+            strict_mode=bool(params.get("strict_mode", False)),
+            window_size=int(params.get("window_size", 10)),
+        )
+
+    raise ValueError(
+        f"未知指标: {name!r}，可用指标: "
+        f"{sorted(NO_LLM_METRICS | LLM_METRICS)}"
+    )

@@ -15,6 +15,11 @@ CASE_COLUMNS = [
     "ID",
     "用例名称",
     "输入",
+    "会话(JSON)",
+    "场景",
+    "助手角色",
+    "用户描述",
+    "期望结果",
     "期望输出",
     "上下文(JSON)",
     "指标",
@@ -38,6 +43,15 @@ def cases_to_rows(cases: list[EvalCase]) -> pd.DataFrame:
                     "ID": case.id or "",
                     "用例名称": case.name,
                     "输入": case.input,
+                    "会话(JSON)": (
+                        json.dumps(case.conversation, ensure_ascii=False)
+                        if case.conversation
+                        else ""
+                    ),
+                    "场景": case.scenario or "",
+                    "助手角色": case.chatbot_role or "",
+                    "用户描述": case.user_description or "",
+                    "期望结果": case.expected_outcome or "",
                     "期望输出": case.expected_output or "",
                     "上下文(JSON)": (
                         json.dumps(case.context, ensure_ascii=False)
@@ -74,7 +88,28 @@ def rows_to_cases(df: pd.DataFrame) -> tuple[list[EvalCase], list[str]]:
     for name, group in frame.groupby("用例名称", sort=False):
         first = group.iloc[0]
         input_text = str(first["输入"]).strip()
-        if not input_text:
+        raw_conversation = str(first["会话(JSON)"]).strip()
+        conversation: list[str] = []
+        if raw_conversation:
+            try:
+                parsed_conversation = json.loads(raw_conversation)
+                if not isinstance(parsed_conversation, list) or not all(
+                    isinstance(turn, str)
+                    for turn in parsed_conversation
+                ):
+                    raise ValueError(
+                        "会话必须是 JSON 字符串列表，例如 "
+                        '["第一轮问题", "第二轮问题"]'
+                    )
+                conversation = [
+                    turn.strip() for turn in parsed_conversation
+                ]
+                if any(not turn for turn in conversation):
+                    raise ValueError("会话轮次不能为空")
+            except (json.JSONDecodeError, ValueError) as exc:
+                errors.append(f"{name}: 会话 JSON 无效（{exc}）")
+                continue
+        if not input_text and not conversation:
             errors.append(f"{name}: 输入不能为空")
             continue
 
@@ -138,6 +173,19 @@ def rows_to_cases(df: pd.DataFrame) -> tuple[list[EvalCase], list[str]]:
                     id=str(first["ID"]).strip() or None,
                     name=name,
                     input=input_text,
+                    conversation=conversation,
+                    scenario=(
+                        str(first["场景"]).strip() or None
+                    ),
+                    chatbot_role=(
+                        str(first["助手角色"]).strip() or None
+                    ),
+                    user_description=(
+                        str(first["用户描述"]).strip() or None
+                    ),
+                    expected_outcome=(
+                        str(first["期望结果"]).strip() or None
+                    ),
                     expected_output=str(first["期望输出"]).strip() or None,
                     context=[str(item) for item in context],
                     metrics=metrics,

@@ -6,7 +6,12 @@ from dataclasses import dataclass
 from typing import Literal
 
 from agent_eval.cases import EvalCase
-from agent_eval.metrics import LLM_METRICS, NO_LLM_METRICS, TRACE_METRICS
+from agent_eval.metrics import (
+    CONVERSATIONAL_METRICS,
+    LLM_METRICS,
+    NO_LLM_METRICS,
+    TRACE_METRICS,
+)
 
 IssueLevel = Literal["error", "warning"]
 KNOWN_METRICS = LLM_METRICS | NO_LLM_METRICS
@@ -61,12 +66,34 @@ def validate_cases(
         else:
             seen_ids[case.id] = case.name
 
-        if not case.input.strip():
+        if not case.input.strip() and not case.conversation:
             issues.append(
                 ValidationIssue(
                     "error",
                     "输入不能为空。",
                     "Input must not be empty.",
+                    case_name=case.name,
+                )
+            )
+        if case.is_multi_turn:
+            if len(case.user_turns) < 2:
+                issues.append(
+                    ValidationIssue(
+                        "error",
+                        "多轮会话至少需要 2 个用户轮次。",
+                        "A multi-turn conversation requires at least 2 user turns.",
+                        case_name=case.name,
+                    )
+                )
+            issues.append(
+                ValidationIssue(
+                    "warning",
+                    "多轮用例需要 Agent 实现 run_conversation(queries) 或 "
+                    "run_turn(query, conversation_id=...)；只有 run(query) 时"
+                    "各轮不会共享会话。",
+                    "Multi-turn cases should implement run_conversation(queries) "
+                    "or run_turn(query, conversation_id=...). With only run(query), "
+                    "turns do not share a conversation session.",
                     case_name=case.name,
                 )
             )
@@ -93,6 +120,31 @@ def validate_cases(
                     )
                 )
                 continue
+
+            if metric in CONVERSATIONAL_METRICS and not case.is_multi_turn:
+                issues.append(
+                    ValidationIssue(
+                        "error",
+                        "会话指标必须用于包含 conversation 的多轮用例。",
+                        "Conversation metrics require a case with conversation turns.",
+                        case_name=case.name,
+                        metric=metric,
+                    )
+                )
+            if case.is_multi_turn and metric not in CONVERSATIONAL_METRICS:
+                issues.append(
+                    ValidationIssue(
+                        "error",
+                        "单轮指标不能直接评测整段多轮会话；"
+                        "请改用 knowledge_retention / conversation_completeness "
+                        "等会话指标。",
+                        "Single-turn metrics cannot evaluate a whole conversation; "
+                        "use a conversational metric such as knowledge_retention "
+                        "or conversation_completeness.",
+                        case_name=case.name,
+                        metric=metric,
+                    )
+                )
 
             if metric in LLM_METRICS:
                 if require_judge and not judge_available:
@@ -219,6 +271,43 @@ def validate_cases(
                         "计划类指标只有在轨迹包含计划/推理步骤时才有意义。",
                         "Plan metrics are meaningful only when the trace "
                         "contains plan/reasoning steps.",
+                        case_name=case.name,
+                        metric=metric,
+                    )
+                )
+            if metric == "role_adherence" and not case.chatbot_role:
+                issues.append(
+                    ValidationIssue(
+                        "error",
+                        "role_adherence 需要 chatbot_role。",
+                        "role_adherence requires chatbot_role.",
+                        case_name=case.name,
+                        metric=metric,
+                    )
+                )
+            if metric == "topic_adherence":
+                topics = spec.params.get("relevant_topics")
+                if not isinstance(topics, list) or not topics:
+                    issues.append(
+                        ValidationIssue(
+                            "error",
+                            "topic_adherence 需要 params.relevant_topics 非空列表。",
+                            "topic_adherence requires a non-empty "
+                            "params.relevant_topics list.",
+                            case_name=case.name,
+                            metric=metric,
+                        )
+                    )
+            if (
+                metric == "conversation_completeness"
+                and not case.expected_outcome
+            ):
+                issues.append(
+                    ValidationIssue(
+                        "warning",
+                        "未填写 expected_outcome，完整性评测会缺少明确目标。",
+                        "No expected_outcome configured; completeness evaluation "
+                        "has no explicit target.",
                         case_name=case.name,
                         metric=metric,
                     )

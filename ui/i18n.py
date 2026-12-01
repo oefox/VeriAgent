@@ -51,6 +51,7 @@ def translate_case_error(text: str) -> str:
         "没有可保存的行": "No rows to save",
         "请至少填写一条用例名称": "Fill in at least one case name",
         ": 输入不能为空": ": Input cannot be empty",
+        ": 会话 JSON 无效（": ": Invalid conversation JSON (",
         ": 参数 JSON 无效（": ": Invalid params JSON (",
         ": 阈值必须是数字": ": Threshold must be numeric",
         ": 至少配置一个指标": ": Configure at least one metric",

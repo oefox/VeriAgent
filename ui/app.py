@@ -107,6 +107,11 @@ CASE_COLUMN_LABELS = {
     "ID": "ID",
     "用例名称": "Case name",
     "输入": "Input",
+    "会话(JSON)": "Conversation (JSON)",
+    "场景": "Scenario",
+    "助手角色": "Chatbot role",
+    "用户描述": "User description",
+    "期望结果": "Expected outcome",
     "期望输出": "Expected output",
     "上下文(JSON)": "Context (JSON)",
     "指标": "Metric",
@@ -368,7 +373,7 @@ def page_config(settings: Settings) -> None:
                     env={},
                 )
             elif agent_type == "http":
-                env = {}
+                env = dict(profile.agent.env)
                 http_url = st.text_input(
                     t("Agent HTTP 地址", "Agent HTTP URL"),
                     value=env.get("AGENT_HTTP_URL", ""),
@@ -401,6 +406,17 @@ def page_config(settings: Settings) -> None:
                     t("响应工具路径", "Response tools path"),
                     value=env.get("AGENT_HTTP_TOOLS_FIELD", "tools_called"),
                 )
+                http_session = st.text_input(
+                    t("多轮会话字段", "Conversation session field"),
+                    value=env.get("AGENT_HTTP_SESSION_FIELD", ""),
+                    placeholder="thread_id",
+                    help=t(
+                        "被测 API 用于保持同一会话的请求字段；"
+                        "多轮记忆评测必须配置。",
+                        "Request field used by the Agent API to keep one "
+                        "conversation. Required for memory evaluation.",
+                    ),
+                )
                 env.update(
                     {
                         "AGENT_HTTP_URL": http_url.strip(),
@@ -408,6 +424,7 @@ def page_config(settings: Settings) -> None:
                         "AGENT_HTTP_OUTPUT_FIELD": http_output.strip(),
                         "AGENT_HTTP_CONTEXT_FIELD": http_context.strip(),
                         "AGENT_HTTP_TOOLS_FIELD": http_tools.strip(),
+                        "AGENT_HTTP_SESSION_FIELD": http_session.strip(),
                     }
                 )
                 new_agent = AgentConfig(
@@ -632,6 +649,18 @@ def page_cases(settings: Settings) -> None:
             "reasoning information in the trace.",
         )
     )
+    st.caption(
+        t(
+            "多轮记忆指标：knowledge_retention / conversation_completeness / "
+            "role_adherence / topic_adherence / turn_relevancy。"
+            "用例填写“会话(JSON)”，例如 [\"我叫小明\", \"我叫什么名字？\"]，"
+            "至少需要两个用户轮次。",
+            "Conversation metrics: knowledge_retention / "
+            "conversation_completeness / role_adherence / topic_adherence / "
+            "turn_relevancy. Fill Conversation (JSON), for example "
+            '["My name is Alex", "What is my name?"], with at least two user turns.',
+        )
+    )
     if has_advanced_fields(cases):
         st.warning(
             t(
@@ -646,13 +675,14 @@ def page_cases(settings: Settings) -> None:
     with st.expander(t("生成示例用例", "Generate sample cases")):
         st.caption(
             t(
-                "生成一条离线 smoke 用例和一条 answer_relevancy/task_completion 评测用例；已有文件不会被覆盖。",
+                "生成离线 smoke、单轮质量评测和多轮记忆用例；已有文件不会被覆盖。",
                 "Generate an offline smoke case and an answer_relevancy/"
-                "task_completion case. Existing files are not overwritten.",
+                "task_completion case plus a multi-turn memory case. "
+                "Existing files are not overwritten.",
             )
         )
         if st.button(
-            t("生成 smoke + eval", "Generate smoke + eval"),
+            t("生成 smoke + eval + memory", "Generate smoke + eval + memory"),
             key="generate_case_templates",
         ):
             profile = current_project()
@@ -705,7 +735,38 @@ def page_cases(settings: Settings) -> None:
                     t("用例名称", CASE_COLUMN_LABELS["用例名称"])
                 ),
                 "输入": st.column_config.TextColumn(
-                    t("输入", CASE_COLUMN_LABELS["输入"]), width="large"
+                    t("输入", CASE_COLUMN_LABELS["输入"]),
+                    help=t(
+                        "单轮问题；多轮用例留空时自动使用会话第一轮。",
+                        "Single-turn input. For multi-turn cases this defaults "
+                        "to the first conversation turn.",
+                    ),
+                    width="large",
+                ),
+                "会话(JSON)": st.column_config.TextColumn(
+                    t("会话(JSON)", CASE_COLUMN_LABELS["会话(JSON)"]),
+                    help=t(
+                        "用户轮次字符串列表，例如 [\"第一轮\", \"第二轮\"]。",
+                        'JSON list of user turns, for example '
+                        '["turn one", "turn two"].',
+                    ),
+                    width="large",
+                ),
+                "场景": st.column_config.TextColumn(
+                    t("场景", CASE_COLUMN_LABELS["场景"]),
+                    width="medium",
+                ),
+                "助手角色": st.column_config.TextColumn(
+                    t("助手角色", CASE_COLUMN_LABELS["助手角色"]),
+                    width="medium",
+                ),
+                "用户描述": st.column_config.TextColumn(
+                    t("用户描述", CASE_COLUMN_LABELS["用户描述"]),
+                    width="medium",
+                ),
+                "期望结果": st.column_config.TextColumn(
+                    t("期望结果", CASE_COLUMN_LABELS["期望结果"]),
+                    width="medium",
                 ),
                 "期望输出": st.column_config.TextColumn(
                     t("期望输出", CASE_COLUMN_LABELS["期望输出"]),
@@ -748,9 +809,12 @@ def page_cases(settings: Settings) -> None:
         st.caption(
             t(
                 "一行一个指标；同一用例可重复填写多行来配置多个指标。"
-                'pattern_match 需要参数 {"pattern": ".*"}。',
+                'pattern_match 需要参数 {"pattern": ".*"}。'
+                "多轮用例只能使用会话指标；单轮用例不能使用会话指标。",
                 "One row per metric. Repeat a case name to add multiple metrics. "
-                'pattern_match requires {"pattern": ".*"}.',
+                'pattern_match requires {"pattern": ".*"}. '
+                "Multi-turn cases accept conversation metrics only; conversation "
+                "metrics cannot be used by single-turn cases.",
             )
         )
         if st.button(t("保存表格", "Save table"), type="primary"):
@@ -888,7 +952,8 @@ def render_run(run: dict) -> None:
     labels = {
         "case_id": t("Case ID", "Case ID"),
         "case": t("用例", "Case"),
-        "input": t("输入", "Input"),
+        "input": t("用户轮次", "User turns"),
+        "mode": t("模式", "Mode"),
         "output": t("Agent 输出", "Agent output"),
         "metric": t("指标", "Metric"),
         "score": t("分数", "Score"),
@@ -917,12 +982,26 @@ def render_run(run: dict) -> None:
 
     rows = []
     for case_result in run["results"]:
+        user_turns = [
+            item.get("content", "")
+            for item in (case_result.get("conversation") or [])
+            if item.get("role") == "user"
+        ]
         for metric in case_result["metrics"]:
             rows.append(
                 {
                     labels["case_id"]: case_result.get("case_id") or "",
                     labels["case"]: case_result["name"],
-                    labels["input"]: case_result["input"],
+                    labels["input"]: (
+                        " → ".join(user_turns)
+                        if user_turns
+                        else case_result["input"]
+                    ),
+                    labels["mode"]: (
+                        t("多轮", "Multi-turn")
+                        if case_result.get("mode") == "multi_turn"
+                        else t("单轮", "Single-turn")
+                    ),
                     labels["output"]: case_result.get("actual_output") or "",
                     labels["metric"]: metric["metric"],
                     labels["score"]: metric["score"],
@@ -994,6 +1073,135 @@ def render_run(run: dict) -> None:
                             f"{metric['metric']}: "
                             f"{translate_runtime_error(metric.get('error')) or metric.get('reason') or t('未通过', 'Failed')}"
                         )
+
+    conversation_cases = [
+        case
+        for case in run["results"]
+        if case.get("mode") == "multi_turn" and case.get("conversation")
+    ]
+    with st.expander(
+        t(
+            f"查看多轮会话（{len(conversation_cases)} 条）",
+            f"View conversations ({len(conversation_cases)})",
+        )
+    ):
+        if not conversation_cases:
+            st.info(
+                t(
+                    "这次运行没有多轮会话。",
+                    "This run has no multi-turn conversations.",
+                )
+            )
+        else:
+            conversation_labels = [
+                f"{index + 1}. {case['name']}"
+                for index, case in enumerate(conversation_cases)
+            ]
+            selected_conversation = st.selectbox(
+                t("选择多轮用例", "Select conversation case"),
+                conversation_labels,
+                key=f"conversation_select_{run['run_id']}",
+            )
+            conversation_case = conversation_cases[
+                conversation_labels.index(selected_conversation)
+            ]
+            snapshot = conversation_case.get("case_snapshot") or {}
+            details = []
+            if snapshot.get("scenario"):
+                details.append(
+                    f"{t('场景', 'Scenario')}: {snapshot['scenario']}"
+                )
+            if snapshot.get("chatbot_role"):
+                details.append(
+                    f"{t('助手角色', 'Chatbot role')}: "
+                    f"{snapshot['chatbot_role']}"
+                )
+            if snapshot.get("expected_outcome"):
+                details.append(
+                    f"{t('期望结果', 'Expected outcome')}: "
+                    f"{snapshot['expected_outcome']}"
+                )
+            if conversation_case.get("metadata", {}).get(
+                "conversation_id"
+            ):
+                details.append(
+                    f"{t('会话 ID', 'Conversation ID')}: "
+                    f"{conversation_case['metadata']['conversation_id']}"
+                )
+            if details:
+                st.caption(" · ".join(details))
+            if conversation_case.get("adapter_warning"):
+                st.warning(
+                    t(
+                        "当前适配器只实现了单轮 run(query)，平台无法保证各轮"
+                        "共享同一会话；记忆指标可能因此失败。请实现 "
+                        "run_conversation(queries) 或 "
+                        "run_turn(query, conversation_id=...)。",
+                        conversation_case["adapter_warning"],
+                    )
+                )
+
+            transcript_rows = []
+            trace_turns = []
+            for item in conversation_case.get("conversation") or []:
+                tools = item.get("tools_called") or []
+                tool_names = [
+                    tool.get("name", "tool")
+                    if isinstance(tool, dict)
+                    else str(tool)
+                    for tool in tools
+                ]
+                transcript_rows.append(
+                    {
+                        "轮次": item.get("turn"),
+                        "角色": (
+                            t("用户", "User")
+                            if item.get("role") == "user"
+                            else t("Agent", "Agent")
+                        ),
+                        "内容": item.get("content") or "",
+                        "工具": ", ".join(tool_names),
+                        "检索上下文": "\n".join(
+                            item.get("retrieval_context") or []
+                        ),
+                        "耗时(ms)": item.get("latency_ms"),
+                    }
+                )
+                if item.get("trace"):
+                    trace_turns.append(item)
+            st.dataframe(
+                localize_columns(
+                    pd.DataFrame(transcript_rows),
+                    {
+                        "轮次": "Turn",
+                        "角色": "Role",
+                        "内容": "Content",
+                        "工具": "Tools",
+                        "检索上下文": "Retrieval context",
+                        "耗时(ms)": "Latency (ms)",
+                    },
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+            if trace_turns:
+                trace_turn_labels = [
+                    t(
+                        f"第 {item['turn']} 轮 Agent 轨迹",
+                        f"Turn {item['turn']} Agent trace",
+                    )
+                    for item in trace_turns
+                ]
+                selected_turn_trace = st.selectbox(
+                    t("选择轮次轨迹", "Select turn trace"),
+                    trace_turn_labels,
+                    key=f"conversation_trace_select_{run['run_id']}",
+                )
+                st.json(
+                    trace_turns[
+                        trace_turn_labels.index(selected_turn_trace)
+                    ]["trace"]
+                )
 
     trace_cases = [
         case for case in run["results"] if case.get("trace")
@@ -1283,7 +1491,8 @@ def page_run(settings: Settings) -> None:
         preview_rows = []
         preview_labels = {
             "case": t("用例", "Case"),
-            "input": t("输入", "Input"),
+            "input": t("用户轮次", "User turns"),
+            "mode": t("模式", "Mode"),
             "metric": t("指标", "Metric"),
             "threshold": t("阈值", "Threshold"),
         }
@@ -1292,7 +1501,14 @@ def page_run(settings: Settings) -> None:
                 preview_rows.append(
                     {
                         preview_labels["case"]: case.name,
-                        preview_labels["input"]: case.input,
+                        preview_labels["input"]: " → ".join(
+                            case.user_turns
+                        ),
+                        preview_labels["mode"]: (
+                            t("多轮", "Multi-turn")
+                            if case.is_multi_turn
+                            else t("单轮", "Single-turn")
+                        ),
                         preview_labels["metric"]: metric.name,
                         preview_labels["threshold"]: metric.threshold,
                     }

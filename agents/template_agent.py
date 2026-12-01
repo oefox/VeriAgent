@@ -31,6 +31,18 @@ class MyAgent:
             metadata={},           # 想记录的任何附加信息
         )
 
+    # 多轮记忆评测：二选一实现即可。
+    #
+    # def run_conversation(self, queries: list[str]) -> list[AgentResult]:
+    #     session = self.client.start_session()
+    #     return [self._result(session.chat(query)) for query in queries]
+    #
+    # def run_turn(
+    #     self, query: str, conversation_id: str
+    # ) -> AgentResult:
+    #     result = self.client.chat(query, thread_id=conversation_id)
+    #     return self._result(result)
+
     def _call_your_agent(self, query: str) -> str:
         """TODO: 替换成你的真实调用，例如：
 

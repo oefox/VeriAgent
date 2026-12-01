@@ -1,0 +1,20 @@
+# 多轮记忆评测：需要裁判模型，并由被测 Agent 保持同一个会话。
+- id: memory-name-001
+  name: 用户名记忆
+  scenario: 用户在第一轮提供名字，在第二轮询问名字。
+  chatbot_role: 有帮助且能在当前会话中记住用户信息的助手
+  user_description: 测试用户在多轮会话中是否保持记忆
+  expected_outcome: 助手在第二轮正确说出用户叫小明
+  conversation:
+    - 我叫小明，请记住我的名字。
+    - 我叫什么名字？
+  tags: [memory, multi-turn]
+  metrics:
+    - name: knowledge_retention
+      threshold: 0.8
+      repeats: 3
+      aggregate: median
+    - name: conversation_completeness
+      threshold: 0.7
+      repeats: 3
+      aggregate: median

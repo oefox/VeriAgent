@@ -27,11 +27,31 @@ class AgentResult:
 
 @runtime_checkable
 class Agent(Protocol):
-    """任何被测试 Agent 只需实现 ``run(query) -> AgentResult``。"""
+    """Required single-turn contract: ``run(query) -> AgentResult``."""
 
     name: str
 
     def run(self, query: str) -> AgentResult: ...
+
+
+@runtime_checkable
+class ConversationAgent(Protocol):
+    """Optional multi-turn contracts for shared-session memory evaluation.
+
+    Implement either method. The platform prefers ``run_conversation`` and
+    falls back to ``run_turn``. Every ``run_turn`` call for one evaluation case
+    receives the same ``conversation_id``.
+    """
+
+    name: str
+
+    def run_conversation(
+        self, queries: list[str]
+    ) -> list[AgentResult]: ...
+
+    def run_turn(
+        self, query: str, conversation_id: str
+    ) -> AgentResult: ...
 
 
 class DemoAgent:

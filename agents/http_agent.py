@@ -9,6 +9,7 @@
     AGENT_HTTP_OUTPUT_FIELD=output    # 响应里取回答的字段路径，支持 a.b.c
     AGENT_HTTP_CONTEXT_FIELD=retrieval_context
     AGENT_HTTP_TOOLS_FIELD=tools_called
+    AGENT_HTTP_SESSION_FIELD=thread_id  # 可选；多轮时每轮发送同一个会话 ID
     AGENT_HTTP_TIMEOUT=120            # 秒
 """
 
@@ -35,9 +36,26 @@ class HttpAgent:
             "AGENT_HTTP_CONTEXT_FIELD", "retrieval_context"
         )
         self.tools_field = os.getenv("AGENT_HTTP_TOOLS_FIELD", "tools_called")
+        self.session_field = os.getenv(
+            "AGENT_HTTP_SESSION_FIELD", ""
+        ).strip()
         self.timeout = float(os.getenv("AGENT_HTTP_TIMEOUT", "120"))
 
     def run(self, query: str) -> AgentResult:
+        return self._invoke(query)
+
+    def run_turn(self, query: str, conversation_id: str) -> AgentResult:
+        """Continue one conversation by reusing the same upstream session ID."""
+        if not self.session_field:
+            raise RuntimeError(
+                "多轮 HTTP 评测需要配置 AGENT_HTTP_SESSION_FIELD，"
+                "并把被测 API 的会话字段名填入该变量。"
+            )
+        return self._invoke(query, conversation_id=conversation_id)
+
+    def _invoke(
+        self, query: str, conversation_id: str | None = None
+    ) -> AgentResult:
         if not self.url:
             raise RuntimeError(
                 "未配置 AGENT_HTTP_URL。请在 .env 中设置被测 Agent 的 HTTP 地址。"
@@ -47,9 +65,12 @@ class HttpAgent:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
+        request_body: dict[str, Any] = {self.input_field: query}
+        if conversation_id and self.session_field:
+            request_body[self.session_field] = conversation_id
         response = requests.post(
             self.url,
-            json={self.input_field: query},
+            json=request_body,
             headers=headers,
             timeout=self.timeout,
         )
@@ -73,7 +94,10 @@ class HttpAgent:
             output=str(output),
             retrieval_context=[str(item) for item in context],
             tools_called=tools,
-            metadata={"http_status": response.status_code},
+            metadata={
+                "http_status": response.status_code,
+                "conversation_id": conversation_id,
+            },
         )
 
     @staticmethod

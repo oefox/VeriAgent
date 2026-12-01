@@ -22,6 +22,14 @@ class MyAgent:
     def run(self, query: str) -> AgentResult:
         # TODO: call your real Agent / SDK / service here.
         return AgentResult(output=f"Echo: {query}")
+
+    # Multi-turn and memory evaluation:
+    # Keep one upstream session/thread for every query and return one
+    # AgentResult per user turn.
+    #
+    # def run_conversation(self, queries: list[str]) -> list[AgentResult]:
+    #     session = self.client.start_session()
+    #     return [self._to_result(session.chat(query)) for query in queries]
 '''
 
 
@@ -91,6 +99,46 @@ def generate_case_templates(
             ],
         )
         created.append(eval_cases)
+
+    memory_cases = cases_dir / "memory.yaml"
+    if not memory_cases.exists():
+        save_cases_yaml(
+            memory_cases,
+            [
+                EvalCase(
+                    id="memory-name-001",
+                    name="UserName memory",
+                    scenario=(
+                        "The user gives a name in turn one and asks for it "
+                        "in turn two."
+                    ),
+                    chatbot_role="A helpful assistant with conversation memory",
+                    user_description="Tests whether the Agent retains facts.",
+                    expected_outcome=(
+                        "The assistant remembers the user's name and answers "
+                        "correctly in the second turn."
+                    ),
+                    conversation=[
+                        "My name is Alex. Please remember it.",
+                        "What is my name?",
+                    ],
+                    metrics=[
+                        MetricSpec(
+                            name="knowledge_retention",
+                            threshold=0.8,
+                            repeats=3,
+                        ),
+                        MetricSpec(
+                            name="conversation_completeness",
+                            threshold=0.7,
+                            repeats=3,
+                        ),
+                    ],
+                    tags=["memory", "multi-turn", "generated"],
+                )
+            ],
+        )
+        created.append(memory_cases)
     return created
 
 

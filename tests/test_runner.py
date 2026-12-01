@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agent_eval.agent import DemoAgent
+from agent_eval.agent import AgentResult, DemoAgent
 from agent_eval.cases import EvalCase, MetricSpec
 import ui.runner as runner_module
 from ui.runner import run_cases
@@ -68,3 +68,53 @@ def test_runner_aggregates_judge_repeats(monkeypatch):
     assert metric["score"] == 0.7
     assert metric["success"] is True
     assert metric["variance"] > 0
+
+
+def test_runner_executes_and_serializes_multi_turn_case(monkeypatch):
+    class FixedMetric:
+        def measure(self, test_case, _show_indicator=False):
+            self.score = 1.0
+            self.reason = "remembered"
+            return 1.0
+
+    class MemoryAgent:
+        name = "memory"
+
+        def run_conversation(self, queries):
+            assert queries == ["My name is Alex", "What is my name?"]
+            return [
+                AgentResult(output="hello"),
+                AgentResult(output="Alex"),
+            ]
+
+    monkeypatch.setattr(
+        runner_module,
+        "build_metric",
+        lambda *args, **kwargs: FixedMetric(),
+    )
+    case = EvalCase(
+        id="memory-run",
+        name="memory run",
+        conversation=["My name is Alex", "What is my name?"],
+        metrics=[
+            MetricSpec(
+                name="knowledge_retention",
+                threshold=0.8,
+                repeats=2,
+            )
+        ],
+    )
+
+    result = run_cases([case], MemoryAgent(), None)[0]
+
+    assert result["mode"] == "multi_turn"
+    assert result["adapter_mode"] == "run_conversation"
+    assert result["actual_output"] == "Alex"
+    assert [item["role"] for item in result["conversation"]] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert result["metrics"][0]["score"] == 1.0
+    assert result["success"] is True

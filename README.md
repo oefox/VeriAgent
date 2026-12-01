@@ -1,7 +1,8 @@
 # VeriAgent
 
 VeriAgent 是基于 DeepEval 的 LLM/Agent 评测平台：把「被测试 Agent」接进来，
-用数据驱动的方式跑评测指标，既可以用 pytest 组织（`deepeval test run`），也可以跑独立脚本出报告。
+用数据驱动的方式跑单轮、多轮记忆和轨迹评测，既可以用 pytest 组织
+（`deepeval test run`），也可以跑独立脚本出报告。
 UI 支持中文/English 切换。
 
 ## 目录结构
@@ -11,14 +12,15 @@ VeriAgent/
 ├── agent_eval/            # 框架核心包
 │   ├── agent.py           # Agent 协议 + DemoAgent 示例
 │   ├── cases.py           # 用例模型 + YAML/JSON 加载
-│   ├── harness.py         # Agent 输出 -> LLMTestCase
+│   ├── harness.py         # Agent 输出 -> LLMTestCase / ConversationalTestCase
 │   ├── metrics.py         # 指标工厂
 │   ├── config.py          # 密钥/环境默认值
 │   └── profiles.py        # 项目 Profile
 ├── projects/              # 每个 Agent 项目一个 YAML（本地，Git 忽略）
 ├── testcases/
 │   ├── smoke.yaml         # 离线冒烟用例（无需 LLM）
-│   └── eval.yaml          # LLM 评测用例
+│   ├── eval.yaml          # 单轮 LLM 评测用例
+│   └── memory.yaml        # 多轮记忆评测示例
 ├── tests/
 │   ├── test_smoke.py      # 冒烟测试
 │   └── test_eval.py       # LLM 评测测试
@@ -87,8 +89,8 @@ cd VeriAgent
 
 - **快速开始**：只负责创建项目和流程导航；配置、用例生成、运行分别到对应页面完成。
 - **配置**：评测模型的 provider/model/key/base_url，被测 Agent 的接入方式与连接测试。
-- **用例**：表格编辑或 YAML 高级编辑，支持新建用例文件。
-- **运行**：选择用例、显示进度、查看每条指标分数与失败原因。
+- **用例**：表格编辑或 YAML 高级编辑，支持单轮、多轮会话及新建用例文件。
+- **运行**：选择用例、显示进度、查看指标、分轮会话与失败原因。
 - **历史**：保存每次运行，支持查看和导出 JSON/CSV。
 
 运行页和结果页包含指标分数柱状图、轨迹步骤类型分布；历史页包含通过率趋势、
@@ -148,8 +150,9 @@ cd VeriAgent
 
 ## 接入真实 Agent
 
-框架只认一个契约：被测 Agent 暴露 `run(query) -> AgentResult`。内部用
+框架基础契约是被测 Agent 暴露 `run(query) -> AgentResult`。内部用
 LangChain、LangGraph、CrewAI、Dify、HTTP 接口还是自己写的循环都可以。
+多轮记忆评测还需要一个会话级适配方法。
 
 ### 第 1 步：选适配模板
 
@@ -196,6 +199,37 @@ agent:
   extra_paths: <path-to-integration>
 ```
 
+### 多轮记忆适配
+
+推荐实现一次性会话方法，平台会按用户轮次顺序调用并自动生成
+`ConversationalTestCase`：
+
+```python
+def run_conversation(self, queries: list[str]) -> list[AgentResult]:
+    session = self.client.start_session()
+    return [
+        self._to_agent_result(session.chat(query))
+        for query in queries
+    ]
+```
+
+也可以实现逐轮方法。关键是每一轮都使用平台传入的同一个
+`conversation_id`，不要把 ID 换成新会话：
+
+```python
+def run_turn(
+    self, query: str, conversation_id: str
+) -> AgentResult:
+    result = self.client.chat(
+        query,
+        thread_id=conversation_id,
+    )
+    return self._to_agent_result(result)
+```
+
+只实现 `run(query)` 时平台仍可执行多轮用例，但会逐轮无状态调用并给出警告；
+`knowledge_retention` 等记忆指标通常无法得到可信结果。
+
 ### 字段怎么映射
 
 | `AgentResult` 字段 | 从哪里取 | 影响哪些指标 |
@@ -217,13 +251,15 @@ agent:
     AGENT_HTTP_OUTPUT_FIELD: data.answer
     AGENT_HTTP_CONTEXT_FIELD: data.documents
     AGENT_HTTP_TOOLS_FIELD: data.tool_calls
+    AGENT_HTTP_SESSION_FIELD: thread_id
 ```
 
 HTTP Token 等密钥仍放 `.env`，不要写进项目 Profile。
 
 适配器会 POST `{"input": "用户问题"}`，并按字段路径从 JSON 响应里取回答、
 检索上下文和工具调用。请求/响应格式不同就改 `agents/http_agent.py` 里
-`run()` 的两三行即可。
+`_invoke()` 的两三行即可。多轮时配置 `AGENT_HTTP_SESSION_FIELD` 后，适配器会
+在每轮请求中发送同一个 conversation ID。
 
 ### 外部 Agent 集成
 
@@ -296,9 +332,9 @@ return AgentResult(output="2", trajectory=steps)
 ### 常见坑
 
 1. **异步 Agent**：如果只有 `async def run()`，在适配层里用 `asyncio.run()` 包成同步方法。
-2. **有状态 Agent**：每条用例默认复用同一个实例。用例之间要隔离会话时，在 `run()` 里新建 session 或每次调用后清理记忆。
+2. **会话隔离**：每个多轮用例会生成独立 conversation ID；实现适配器时不要按进程全局复用同一个会话。
 3. **超时与重试**：HTTP 适配器默认 120 秒；Agent 本身很慢时调大 `AGENT_HTTP_TIMEOUT`。
-4. **多轮对话**：当前 harness 是单轮评测。多轮 Agent 需要改用 DeepEval 的 `ConversationalTestCase` 和 `Turn`，可以在这个框架上扩展。
+4. **运行模式**：多轮用例只能使用会话指标，单轮用例不能使用会话指标；平台会在运行前预检中拦截。
 
 ## 用例格式
 
@@ -322,6 +358,26 @@ return AgentResult(output="2", trajectory=steps)
         task: 回答数学计算问题
 ```
 
+多轮记忆用例使用 `conversation`，至少包含两个用户轮次：
+
+```yaml
+- id: memory-name-001
+  name: 用户名记忆
+  scenario: 第一轮提供名字，第二轮询问名字
+  chatbot_role: 有帮助的助手
+  expected_outcome: 助手在第二轮正确说出名字
+  conversation:
+    - 我叫小明，请记住我的名字。
+    - 我叫什么名字？
+  metrics:
+    - name: knowledge_retention
+      threshold: 0.8
+      repeats: 3
+    - name: conversation_completeness
+      threshold: 0.7
+      repeats: 3
+```
+
 ## 稳定性与可复现
 
 - **稳定 Case ID**：每个用例必须有唯一 `id`；运行、对比和快照都使用它。
@@ -338,6 +394,9 @@ return AgentResult(output="2", trajectory=steps)
 `contextual_relevancy`、`contextual_precision`、`contextual_recall`、
 `summarization`、`task_completion`、`tool_correctness`、`step_efficiency`、
 `plan_adherence`、`plan_quality`。
+
+多轮会话（需要 LLM）：`knowledge_retention`、`conversation_completeness`、
+`role_adherence`、`topic_adherence`、`turn_relevancy`。
 
 ## 常用命令
 
