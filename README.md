@@ -1,0 +1,315 @@
+# VeriAgent
+
+VeriAgent 是基于 DeepEval 的 LLM/Agent 评测平台：把「被测试 Agent」接进来，
+用数据驱动的方式跑评测指标，既可以用 pytest 组织（`deepeval test run`），也可以跑独立脚本出报告。
+UI 支持中文/English 切换。
+
+## 目录结构
+
+```text
+D:\auto_test
+├── agent_eval/            # 框架核心包
+│   ├── agent.py           # Agent 协议 + DemoAgent 示例
+│   ├── cases.py           # 用例模型 + YAML/JSON 加载
+│   ├── harness.py         # Agent 输出 -> LLMTestCase
+│   ├── metrics.py         # 指标工厂
+│   └── config.py          # .env 配置
+├── testcases/
+│   ├── smoke.yaml         # 离线冒烟用例（无需 LLM）
+│   └── eval.yaml          # LLM 评测用例
+├── tests/
+│   ├── test_smoke.py      # 冒烟测试
+│   └── test_eval.py       # LLM 评测测试
+├── scripts/run_eval.py    # 独立评测入口，输出 results/report.json
+├── .env.example           # 配置模板
+└── pyproject.toml         # pytest 配置
+```
+
+首次接入另一个 Agent 项目，见 [docs/ONBOARDING_AGENT.md](docs/ONBOARDING_AGENT.md)。
+发布到 GitHub 见 [docs/PUBLISH_GITHUB.md](docs/PUBLISH_GITHUB.md)。
+
+## 环境
+
+从 GitHub 克隆后创建虚拟环境：
+
+```powershell
+cd D:\auto_test
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+macOS / Linux：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+## 快速开始
+
+项目根目录已提供两个启动脚本，直接运行即可：
+
+```powershell
+cd D:\auto_test
+.\run_smoke.bat                 # 离线冒烟
+.\run_eval.bat                  # LLM 评测（默认 eval.yaml）
+.\run_eval.bat smoke.yaml       # 指定用例文件
+```
+
+macOS / Linux 直接用：
+
+```bash
+streamlit run ui/app.py
+```
+
+冒烟测试固定使用内置 `DemoAgent`，不会读取外部 Agent 配置，也不会产生模型调用。
+`pytest tests` 默认只跑这组离线测试；真实 LLM 评测需要显式设置
+`RUN_LLM_EVALS=1`。
+
+如果 PowerShell 执行策略允许，也可以把 `.bat` 换成 `.ps1`。
+若提示“禁止运行脚本”，用 `.bat` 或在 PowerShell 中执行
+`powershell -ExecutionPolicy Bypass -File .\run_smoke.ps1`。
+
+### 可视化界面（Streamlit MVP）
+
+```powershell
+cd D:\auto_test
+.\run_ui.bat
+```
+
+浏览器会打开 `http://localhost:8501`，包含四个页面：
+
+- **配置**：评测模型的 provider/model/key/base_url，被测 Agent 的接入方式与连接测试。
+- **用例**：表格编辑或 YAML 高级编辑，支持新建用例文件。
+- **运行**：选择用例、显示进度、查看每条指标分数与失败原因。
+- **历史**：保存每次运行，支持查看和导出 JSON/CSV。
+
+侧边栏 `Language / 语言` 支持 **中文 / English** 切换，选择会保存到本机 `.env`
+的 `UI_LANG`，下次打开保持。
+
+运行页现在是**后台任务**模式：启动后可以切到其他页面，任务会继续执行；任务列表每 2 秒
+自动刷新；支持取消，也支持服务重启/中断后继续剩余用例。任务状态保存在
+`results/jobs/`。
+
+历史页支持**运行对比**：选一个基线运行和一个候选运行，按“用例 + 指标”对齐，
+显示分数变化、通过率变化、提升/回归指标，并可导出对比 CSV。
+
+评测模型的 Key 只写入本机 `.env`，界面会脱敏显示。MVP 目前是单机版：运行是同步的，
+没有登录/权限，也不支持中途取消长任务；这些留到产品化阶段再做。
+
+评测外部 Agent（例如 AgentQA）时，使用对应集成目录的启动脚本；平台本身不内置
+任何具体 Agent 的适配器或用例。
+
+1. 配置评测 LLM（裁判模型）：
+
+```powershell
+Copy-Item D:\auto_test\.env.example D:\auto_test\.env
+# 编辑 .env，填 EVAL_PROVIDER / EVAL_API_KEY / EVAL_MODEL
+```
+
+支持 `openai`（可用 `EVAL_BASE_URL` 指向任意 OpenAI 兼容网关）与 `deepseek`。
+`EVAL_PROVIDER=none` 表示只跑离线冒烟用例。
+
+2. 离线冒烟（无需任何 Key，先验证框架本身）：
+
+```powershell
+cd D:\auto_test
+.\.venv\Scripts\python.exe -m pytest tests/test_smoke.py -v
+```
+
+> Windows 中文控制台（GBK 代码页）下，`deepeval test run` 结尾的结果表可能因
+> `⚠` 等字符报 `UnicodeEncodeError`。这是 DeepEval 渲染层的问题，不影响用例本身。
+> 可先执行 `chcp 65001` 或 `$env:PYTHONUTF8="1"` 再跑，或直接用上面的 `pytest` 命令。
+
+3. LLM 评测（配置好 Key 后）：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_eval.py -v
+```
+
+4. 或用独立脚本出报告：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/run_eval.py
+# 报告写入 results/report.json
+```
+
+## 接入真实 Agent
+
+框架只认一个契约：被测 Agent 暴露 `run(query) -> AgentResult`。内部用
+LangChain、LangGraph、CrewAI、Dify、HTTP 接口还是自己写的循环都可以。
+
+### 第 1 步：选适配模板
+
+- Python 内部调用：复制 `agents/template_agent.py` 为 `agents/my_agent.py`，改类名和调用逻辑。
+- HTTP 接口调用：直接用 `agents/http_agent.py`，在 `.env` 里配 URL 和字段映射。
+
+### 第 2 步：实现 run()
+
+```python
+from agent_eval.agent import AgentResult
+from deepeval.test_case import ToolCall
+
+class MyAgent:
+    name = "my-agent"
+
+    def __init__(self):
+        self.client = ...          # 你的 Agent 客户端
+
+    def run(self, query: str) -> AgentResult:
+        result = self.client.invoke(query)
+        return AgentResult(
+            output=result.answer,
+            retrieval_context=[doc.page_content for doc in result.documents],
+            tools_called=[
+                ToolCall(
+                    name=tc.name,
+                    input_parameters=tc.args,
+                    output=tc.result,
+                )
+                for tc in result.tool_calls
+            ],
+        )
+```
+
+### 第 3 步：配置 AGENT_PATH
+
+在 `.env` 里设置（类名路径用 `模块:类名`）：
+
+```text
+AGENT_PATH=agents.my_agent:MyAgent
+```
+
+### 字段怎么映射
+
+| `AgentResult` 字段 | 从哪里取 | 影响哪些指标 |
+|---|---|---|
+| `output` | 最终回答文本 | 所有指标 |
+| `retrieval_context` | RAG 检索到的原文 | `faithfulness`、`contextual_*` |
+| `tools_called` | 实际调用过的工具 | `tool_correctness` |
+| `metadata` | 耗时、会话 ID、模型名等 | 不参与打分，只记录 |
+
+### 如果是 HTTP Agent
+
+```text
+AGENT_PATH=agents.http_agent:HttpAgent
+AGENT_HTTP_URL=http://127.0.0.1:8000/chat
+AGENT_HTTP_INPUT_FIELD=input
+AGENT_HTTP_OUTPUT_FIELD=data.answer          # 支持 a.b.c 嵌套路径
+AGENT_HTTP_CONTEXT_FIELD=data.documents
+AGENT_HTTP_TOOLS_FIELD=data.tool_calls
+```
+
+适配器会 POST `{"input": "用户问题"}`，并按字段路径从 JSON 响应里取回答、
+检索上下文和工具调用。请求/响应格式不同就改 `agents/http_agent.py` 里
+`run()` 的两三行即可。
+
+### 外部 Agent 集成
+
+平台只提供通用接入能力，不内置任何具体 Agent 的适配器、启动脚本或用例。
+外部集成通过三个环境变量接入：
+
+```text
+AGENT_PATH=my_integration:MyAgent
+AGENT_EXTRA_PATH=C:\path\to\integration      # 多个目录用分号 ; 分隔
+CASES_DIR=C:\path\to\integration\testcases
+```
+
+平台会把 `AGENT_EXTRA_PATH` 加入 import 路径，并从 `CASES_DIR` 读取用例。
+外部集成目录可以独立维护、独立复制，不需要修改平台源码。
+
+AgentQA 的评测资产位于 AgentQA 项目自己的 `evaluation/` 目录：
+
+```text
+C:\Users\ES\Desktop\AgentQA\evaluation
+├── agentqa_agent.py
+├── testcases/
+├── start_agentqa.bat
+├── start_agentqa_fake.bat
+├── run_eval_ui.bat
+├── run_eval_cli.bat
+└── README.md
+```
+
+AgentQA 的启动和评测方式见该目录下的 README。
+
+### 轨迹评测
+
+平台支持轨迹评测，但具体 Agent 如何采集轨迹由外部适配器决定。适配器需要在
+`AgentResult` 中返回 `trajectory`（步骤列表）或 `trace`（嵌套轨迹树），平台会把它
+挂到 DeepEval 的 `_trace_dict`。运行结果页会出现“查看轨迹”。
+
+轨迹相关指标：
+
+- `agent_loop_detection`：检测重复工具调用、推理停滞、调用图循环，不需要 LLM。
+- `step_efficiency`：判断 Agent 是否走了不必要的步骤。
+- `plan_adherence`：判断执行是否符合计划。
+- `plan_quality`：评价计划本身的质量。
+- `task_completion`：有轨迹时会结合轨迹判断任务完成度。
+- `tool_correctness`：结合 `tools_called` / `expected_tools` 判断工具和参数。
+
+最简单的步骤格式：
+
+```python
+from agent_eval.agent import AgentResult
+from agent_eval.trajectory import make_step
+
+steps = [
+    make_step("llm", "model", input=query, output="需要计算"),
+    make_step("tool", "calculator", input={"expression": "1+1"}, output="2"),
+    make_step("llm", "model", input=query, output="2"),
+]
+return AgentResult(output="2", trajectory=steps)
+```
+
+注意：`plan_adherence` / `plan_quality` 只有在轨迹里包含计划/推理信息时才有意义；
+如果 Agent 没有显式计划，这两个指标可能给出“无计划”的结果。
+
+### 常见坑
+
+1. **异步 Agent**：如果只有 `async def run()`，在适配层里用 `asyncio.run()` 包成同步方法。
+2. **有状态 Agent**：每条用例默认复用同一个实例。用例之间要隔离会话时，在 `run()` 里新建 session 或每次调用后清理记忆。
+3. **超时与重试**：HTTP 适配器默认 120 秒；Agent 本身很慢时调大 `AGENT_HTTP_TIMEOUT`。
+4. **多轮对话**：当前 harness 是单轮评测。多轮 Agent 需要改用 DeepEval 的 `ConversationalTestCase` 和 `Turn`，可以在这个框架上扩展。
+
+## 用例格式
+
+用例写在 `testcases/*.yaml`，每个用例指定要跑的指标与阈值：
+
+```yaml
+- name: 计算任务完成度
+  input: 1+1等于几
+  expected_output: "2"
+  retrieval_context: []          # 可选
+  expected_tools: []             # 可选
+  available_tools: []            # 可选，tool_correctness 需要
+  metrics:
+    - name: task_completion
+      threshold: 0.7
+      params:
+        task: 回答数学计算问题
+```
+
+## 内置指标
+
+离线（无需 LLM）：`exact_match`、`pattern_match`、`agent_loop_detection`。
+
+需要 LLM：`answer_relevancy`、`faithfulness`、`hallucination`、
+`contextual_relevancy`、`contextual_precision`、`contextual_recall`、
+`summarization`、`task_completion`、`tool_correctness`、`step_efficiency`、
+`plan_adherence`、`plan_quality`。
+
+## 常用命令
+
+```powershell
+# 全部测试（冒烟 + 评测）
+.\.venv\Scripts\deepeval.exe test run tests
+
+# 用原生 pytest 跑
+.\.venv\Scripts\python.exe -m pytest tests -v
+
+# 查看 DeepEval 当前生效配置
+.\.venv\Scripts\deepeval.exe diagnose
+```

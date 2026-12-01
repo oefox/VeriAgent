@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.deepeval/
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+results/
+*.log
+.idea/
+*.pem
+*.key

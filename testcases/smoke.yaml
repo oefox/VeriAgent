@@ -1,0 +1,31 @@
+- name: 计算精确匹配
+  input: 1+1等于几
+  expected_output: '2'
+  metrics:
+  - name: exact_match
+    threshold: 1.0
+  tags:
+  - smoke
+  - math
+- name: 问候语模式匹配
+  input: 你好
+  metrics:
+  - name: pattern_match
+    threshold: 1.0
+    params:
+      pattern: 你好.*
+      ignore_case: false
+  tags:
+  - smoke
+  - greeting
+- name: 兜底回复模式匹配
+  input: 帮我介绍一下量子计算
+  metrics:
+  - name: pattern_match
+    threshold: 1.0
+    params:
+      pattern: 已收到你的问题：.*
+      ignore_case: false
+  tags:
+  - smoke
+  - fallback

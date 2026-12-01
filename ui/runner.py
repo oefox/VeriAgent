@@ -1,0 +1,182 @@
+"""Run cases for the UI and return structured results."""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+from agent_eval.agent import Agent
+from agent_eval.cases import EvalCase
+from agent_eval.harness import AgentHarness
+from agent_eval.metrics import TRACE_METRICS, build_metric
+from agent_eval.trajectory import flatten_trace
+
+ProgressCallback = Callable[[int, int, str], None]
+
+
+class RunCancelled(Exception):
+    """Raised when a user requests cancellation between steps."""
+
+
+def run_cases(
+    cases: list[EvalCase],
+    agent: Agent,
+    judge_model: Any = None,
+    progress_cb: ProgressCallback | None = None,
+    cancel_event: Any = None,
+    case_done_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
+    harness = AgentHarness(agent)
+    results: list[dict[str, Any]] = []
+    total = len(cases)
+
+    for index, case in enumerate(cases, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise RunCancelled("用户取消了任务")
+        if progress_cb:
+            progress_cb(index - 1, total, f"开始：{case.name}")
+        started = time.perf_counter()
+        agent_error: str | None = None
+        test_case = None
+        try:
+            test_case = harness.run_case(case)
+        except Exception as exc:
+            agent_error = f"{type(exc).__name__}: {exc}"
+
+        metric_rows: list[dict[str, Any]] = []
+        if test_case is not None:
+            if not case.metrics:
+                metric_rows.append(
+                    {
+                        "metric": "config",
+                        "score": None,
+                        "threshold": None,
+                        "success": False,
+                        "reason": None,
+                        "error": "该用例没有配置指标",
+                        "elapsed": 0.0,
+                    }
+                )
+            for spec in case.metrics:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RunCancelled("用户取消了任务")
+                metric_started = time.perf_counter()
+                if spec.name in TRACE_METRICS and not getattr(
+                    test_case, "_trace_dict", None
+                ):
+                    metric_rows.append(
+                        {
+                            "metric": spec.name,
+                            "score": None,
+                            "threshold": spec.threshold,
+                            "success": False,
+                            "reason": None,
+                            "error": (
+                                "该指标需要轨迹数据，但 Agent 没有返回 "
+                                "trajectory/trace。请检查适配器的轨迹采集配置。"
+                            ),
+                            "elapsed": 0.0,
+                        }
+                    )
+                    continue
+                try:
+                    metric = build_metric(
+                        spec,
+                        judge_model=judge_model,
+                        available_tools=case.available_tools,
+                    )
+                    score = metric.measure(
+                        test_case, _show_indicator=False
+                    )
+                    if score is None:
+                        score = getattr(metric, "score", None)
+                    numeric_score = (
+                        None if score is None else float(score)
+                    )
+                    success = getattr(metric, "success", None)
+                    if success is None:
+                        success = (
+                            numeric_score is not None
+                            and numeric_score >= spec.threshold
+                        )
+                    metric_rows.append(
+                        {
+                            "metric": spec.name,
+                            "score": numeric_score,
+                            "threshold": spec.threshold,
+                            "success": bool(success),
+                            "reason": getattr(metric, "reason", None),
+                            "error": None,
+                            "elapsed": round(
+                                time.perf_counter() - metric_started, 3
+                            ),
+                        }
+                    )
+                except RunCancelled:
+                    raise
+                except Exception as exc:
+                    metric_rows.append(
+                        {
+                            "metric": spec.name,
+                            "score": None,
+                            "threshold": spec.threshold,
+                            "success": False,
+                            "reason": None,
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "elapsed": round(
+                                time.perf_counter() - metric_started, 3
+                            ),
+                        }
+                    )
+        else:
+            metric_rows.append(
+                {
+                    "metric": "agent.run",
+                    "score": None,
+                    "threshold": None,
+                    "success": False,
+                    "reason": None,
+                    "error": agent_error,
+                    "elapsed": 0.0,
+                }
+            )
+
+        case_success = (
+            agent_error is None
+            and bool(metric_rows)
+            and all(row["success"] for row in metric_rows)
+        )
+        case_result = {
+                "name": case.name,
+                "input": case.input,
+                "actual_output": (
+                    test_case.actual_output if test_case is not None else None
+                ),
+                "expected_output": case.expected_output,
+                "success": case_success,
+                "agent_error": agent_error,
+                "metrics": metric_rows,
+                "trace": (
+                    getattr(test_case, "_trace_dict", None)
+                    if test_case is not None
+                    else None
+                ),
+                "trajectory": (
+                    flatten_trace(getattr(test_case, "_trace_dict", None))
+                    if test_case is not None
+                    else []
+                ),
+                "metadata": (
+                    test_case.metadata
+                    if test_case is not None
+                    else None
+                ),
+                "elapsed": round(time.perf_counter() - started, 3),
+        }
+        results.append(case_result)
+        if case_done_cb:
+            case_done_cb(case_result)
+        if progress_cb:
+            progress_cb(index, total, f"完成：{case.name}")
+
+    return results
