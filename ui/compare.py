@@ -4,30 +4,51 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent_eval.cases import make_case_id
 
-def _metric_index(run: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+
+def _metric_index(
+    run: dict[str, Any],
+    case_id_by_name: dict[str, str] | None = None,
+) -> dict[tuple[str, str], dict[str, Any]]:
     index: dict[tuple[str, str], dict[str, Any]] = {}
     for case in run.get("results") or []:
         case_name = case.get("name") or ""
+        case_id = (
+            case.get("case_id")
+            or (case_id_by_name or {}).get(case_name)
+            or make_case_id(case_name)
+        )
         for metric in case.get("metrics") or []:
-            key = (case_name, metric.get("metric") or "")
-            index[key] = metric
+            key = (case_id, metric.get("metric") or "")
+            index[key] = {
+                "case_name": case_name,
+                "metric": metric,
+            }
     return index
 
 
 def compare_runs(
     baseline: dict[str, Any],
     candidate: dict[str, Any],
+    case_id_by_name: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    base_index = _metric_index(baseline)
-    cand_index = _metric_index(candidate)
+    base_index = _metric_index(baseline, case_id_by_name)
+    cand_index = _metric_index(candidate, case_id_by_name)
     keys = sorted(set(base_index) | set(cand_index))
 
     rows: list[dict[str, Any]] = []
     improved = regressed = unchanged = missing = 0
-    for case_name, metric_name in keys:
-        base = base_index.get((case_name, metric_name))
-        cand = cand_index.get((case_name, metric_name))
+    for case_key, metric_name in keys:
+        base_entry = base_index.get((case_key, metric_name))
+        cand_entry = cand_index.get((case_key, metric_name))
+        base = base_entry.get("metric") if base_entry else None
+        cand = cand_entry.get("metric") if cand_entry else None
+        case_name = (
+            (cand_entry or {}).get("case_name")
+            or (base_entry or {}).get("case_name")
+            or case_key
+        )
         base_score = base.get("score") if base else None
         cand_score = cand.get("score") if cand else None
         delta = (

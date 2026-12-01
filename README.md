@@ -13,7 +13,9 @@ VeriAgent/
 │   ├── cases.py           # 用例模型 + YAML/JSON 加载
 │   ├── harness.py         # Agent 输出 -> LLMTestCase
 │   ├── metrics.py         # 指标工厂
-│   └── config.py          # .env 配置
+│   ├── config.py          # 密钥/环境默认值
+│   └── profiles.py        # 项目 Profile
+├── projects/              # 每个 Agent 项目一个 YAML（本地，Git 忽略）
 ├── testcases/
 │   ├── smoke.yaml         # 离线冒烟用例（无需 LLM）
 │   └── eval.yaml          # LLM 评测用例
@@ -21,7 +23,7 @@ VeriAgent/
 │   ├── test_smoke.py      # 冒烟测试
 │   └── test_eval.py       # LLM 评测测试
 ├── scripts/run_eval.py    # 独立评测入口，输出 results/report.json
-├── .env.example           # 配置模板
+├── .env.example           # 密钥模板
 └── pyproject.toml         # pytest 配置
 ```
 
@@ -81,15 +83,19 @@ cd VeriAgent
 .\run_ui.bat
 ```
 
-浏览器会打开 `http://localhost:8501`，包含四个页面：
+浏览器会打开 `http://localhost:8501`，主要页面包括：
 
+- **快速开始**：只负责创建项目和流程导航；配置、用例生成、运行分别到对应页面完成。
 - **配置**：评测模型的 provider/model/key/base_url，被测 Agent 的接入方式与连接测试。
 - **用例**：表格编辑或 YAML 高级编辑，支持新建用例文件。
 - **运行**：选择用例、显示进度、查看每条指标分数与失败原因。
 - **历史**：保存每次运行，支持查看和导出 JSON/CSV。
 
-侧边栏 `Language / 语言` 支持 **中文 / English** 切换，选择会保存到本机 `.env`
-的 `UI_LANG`，下次打开保持。
+运行页和结果页包含指标分数柱状图、轨迹步骤类型分布；历史页包含通过率趋势、
+指标平均分趋势；运行对比包含每个指标的变化柱状图。
+
+侧边栏 `Language / 语言` 支持 **中文 / English** 切换，选择会保存到本机
+`ui_preferences.json`，下次打开保持。
 
 运行页现在是**后台任务**模式：启动后可以切到其他页面，任务会继续执行；任务列表每 2 秒
 自动刷新；支持取消，也支持服务重启/中断后继续剩余用例。任务状态保存在
@@ -98,7 +104,8 @@ cd VeriAgent
 历史页支持**运行对比**：选一个基线运行和一个候选运行，按“用例 + 指标”对齐，
 显示分数变化、通过率变化、提升/回归指标，并可导出对比 CSV。
 
-评测模型的 Key 只写入本机 `.env`，界面会脱敏显示。MVP 目前是单机版：没有登录/权限，
+评测模型的 Key 只写入本机 `.env`，界面会脱敏显示。项目配置写入
+`projects/<name>.yaml`。MVP 目前是单机版：没有登录/权限，
 任务支持后台运行和取消；取消会在当前用例或指标返回后生效。
 
 评测外部 Agent（例如 AgentQA）时，使用对应集成目录的启动脚本；平台本身不内置
@@ -108,11 +115,12 @@ cd VeriAgent
 
 ```powershell
 Copy-Item .env.example .env
-# 编辑 .env，填 EVAL_PROVIDER / EVAL_API_KEY / EVAL_MODEL
+# .env 只填 EVAL_API_KEY
 ```
 
-支持 `openai`（可用 `EVAL_BASE_URL` 指向任意 OpenAI 兼容网关）与 `deepseek`。
-`EVAL_PROVIDER=none` 表示只跑离线冒烟用例。
+打开 VeriAgent → 配置，选择提供方、模型和 Base URL；或者编辑
+`projects/<name>.yaml` 的 `judge` 段。支持 `openai` 与 `deepseek`；
+`provider: none` 表示只跑离线冒烟用例。
 
 2. 离线冒烟（无需任何 Key，先验证框架本身）：
 
@@ -146,7 +154,7 @@ LangChain、LangGraph、CrewAI、Dify、HTTP 接口还是自己写的循环都�
 ### 第 1 步：选适配模板
 
 - Python 内部调用：复制 `agents/template_agent.py` 为 `agents/my_agent.py`，改类名和调用逻辑。
-- HTTP 接口调用：直接用 `agents/http_agent.py`，在 `.env` 里配 URL 和字段映射。
+- HTTP 接口调用：直接用 `agents/http_agent.py`，在当前项目 Profile 的 `agent.env` 里配 URL 和字段映射。
 
 ### 第 2 步：实现 run()
 
@@ -176,12 +184,16 @@ class MyAgent:
         )
 ```
 
-### 第 3 步：配置 AGENT_PATH
+### 第 3 步：配置项目 Profile
 
-在 `.env` 里设置（类名路径用 `模块:类名`）：
+推荐先在侧边栏“快速开始”创建项目，再在“配置”页编辑当前项目。
+项目配置会保存到 `projects/<name>.yaml`：
 
-```text
-AGENT_PATH=agents.my_agent:MyAgent
+```yaml
+agent:
+  type: python
+  path: my_agent_adapter:MyAgent
+  extra_paths: <path-to-integration>
 ```
 
 ### 字段怎么映射
@@ -195,14 +207,19 @@ AGENT_PATH=agents.my_agent:MyAgent
 
 ### 如果是 HTTP Agent
 
-```text
-AGENT_PATH=agents.http_agent:HttpAgent
-AGENT_HTTP_URL=http://127.0.0.1:8000/chat
-AGENT_HTTP_INPUT_FIELD=input
-AGENT_HTTP_OUTPUT_FIELD=data.answer          # 支持 a.b.c 嵌套路径
-AGENT_HTTP_CONTEXT_FIELD=data.documents
-AGENT_HTTP_TOOLS_FIELD=data.tool_calls
+```yaml
+agent:
+  type: http
+  path: agents.http_agent:HttpAgent
+  env:
+    AGENT_HTTP_URL: http://127.0.0.1:8000/chat
+    AGENT_HTTP_INPUT_FIELD: input
+    AGENT_HTTP_OUTPUT_FIELD: data.answer
+    AGENT_HTTP_CONTEXT_FIELD: data.documents
+    AGENT_HTTP_TOOLS_FIELD: data.tool_calls
 ```
+
+HTTP Token 等密钥仍放 `.env`，不要写进项目 Profile。
 
 适配器会 POST `{"input": "用户问题"}`，并按字段路径从 JSON 响应里取回答、
 检索上下文和工具调用。请求/响应格式不同就改 `agents/http_agent.py` 里
@@ -211,15 +228,22 @@ AGENT_HTTP_TOOLS_FIELD=data.tool_calls
 ### 外部 Agent 集成
 
 平台只提供通用接入能力，不内置任何具体 Agent 的适配器、启动脚本或用例。
-外部集成通过三个环境变量接入：
+外部集成通过项目 Profile 接入：
 
-```text
-AGENT_PATH=my_integration:MyAgent
-AGENT_EXTRA_PATH=<path-to-integration>       # 多个目录用系统路径分隔符
-CASES_DIR=<path-to-integration>/testcases
+```yaml
+name: my-agent
+agent:
+  type: python
+  path: my_integration:MyAgent
+  extra_paths: <path-to-integration>
+cases_dir: testcases
+results_dir: results
+judge:
+  provider: deepseek
+  model: deepseek-flash
 ```
 
-平台会把 `AGENT_EXTRA_PATH` 加入 import 路径，并从 `CASES_DIR` 读取用例。
+平台会把 Profile 中的 `extra_paths` 加入 import 路径，并从 `cases_dir` 读取用例。
 外部集成目录可以独立维护、独立复制，不需要修改平台源码。
 
 AgentQA 的评测资产位于 AgentQA 项目自己的 `evaluation/` 目录：
@@ -281,18 +305,30 @@ return AgentResult(output="2", trajectory=steps)
 用例写在 `testcases/*.yaml`，每个用例指定要跑的指标与阈值：
 
 ```yaml
-- name: 计算任务完成度
+- id: eval-math-001          # 稳定唯一 ID，改名后仍可对比
+  name: 计算任务完成度
   input: 1+1等于几
   expected_output: "2"
+  context: []                  # fact/ground-truth context，可选
   retrieval_context: []          # 可选
   expected_tools: []             # 可选
   available_tools: []            # 可选，tool_correctness 需要
   metrics:
     - name: task_completion
       threshold: 0.7
+      repeats: 3               # Judge 重复次数
+      aggregate: median        # median | mean
       params:
         task: 回答数学计算问题
 ```
+
+## 稳定性与可复现
+
+- **稳定 Case ID**：每个用例必须有唯一 `id`；运行、对比和快照都使用它。
+- **用例快照**：每次运行都会保存当时的完整用例定义，可在运行结果页查看。
+- **运行前预检**：缺少指标参数、工具、上下文、Judge Key 或轨迹能力时，Run 按钮会被禁用并列出原因。
+- **Judge 稳定性**：LLM 指标可设置 `repeats`，结果取 `median` 或 `mean`，同时记录分数方差。
+- **配置隔离**：项目配置在 `projects/<name>.yaml`，`.env` 只保存密钥。
 
 ## 内置指标
 

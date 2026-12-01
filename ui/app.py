@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -18,13 +19,32 @@ if str(PROJECT_ROOT) not in sys.path:
 from agent_eval.agent import resolve_agent
 from agent_eval.cases import EvalCase, MetricSpec, load_cases
 from agent_eval.config import Settings
-from agent_eval.metrics import LLM_METRICS, NO_LLM_METRICS, TRACE_METRICS
+from agent_eval.metrics import LLM_METRICS, NO_LLM_METRICS
+from agent_eval.profiles import (
+    AgentConfig,
+    JudgeConfig,
+    ProjectConfig,
+    apply_project_env,
+    list_projects,
+    load_project,
+    save_project,
+)
+from agent_eval.validation import (
+    errors as validation_errors,
+    validate_cases,
+    warnings as validation_warnings,
+)
 from ui.cases_io import (
     CASE_COLUMNS,
     cases_to_rows,
     has_advanced_fields,
     rows_to_cases,
     save_cases_yaml,
+)
+from ui.charts import (
+    render_comparison_chart,
+    render_history_charts,
+    render_run_charts,
 )
 from ui.compare import compare_runs
 from ui.i18n import (
@@ -47,12 +67,23 @@ from ui.jobs import (
     resume_job,
     start_job,
 )
+from ui.preferences import (
+    active_project_name,
+    language_preference,
+    save_preferences,
+    set_active_project,
+)
 from ui.store import (
     env_value,
     list_runs,
     load_run,
     mask_secret,
     save_env_values,
+)
+from ui.quickstart import render_quickstart
+from ui.templates import (
+    generate_adapter_template,
+    generate_case_templates,
 )
 
 st.set_page_config(
@@ -73,11 +104,15 @@ STATUS_ICONS = {
 }
 
 CASE_COLUMN_LABELS = {
+    "ID": "ID",
     "用例名称": "Case name",
     "输入": "Input",
     "期望输出": "Expected output",
+    "上下文(JSON)": "Context (JSON)",
     "指标": "Metric",
     "阈值": "Threshold",
+    "重复次数": "Repeats",
+    "聚合方式": "Aggregation",
     "参数(JSON)": "Params (JSON)",
     "标签": "Tags",
 }
@@ -103,7 +138,12 @@ COMPARE_COLUMN_LABELS = {
 
 def current_settings() -> Settings:
     load_dotenv(PROJECT_ROOT / ".env", override=False)
-    return Settings()
+    return apply_project_env(current_project())
+
+
+def current_project() -> ProjectConfig:
+    requested = os.getenv("VERIAGENT_PROJECT") or active_project_name()
+    return load_project(requested)
 
 
 def judge_label(settings: Settings) -> str:
@@ -176,14 +216,8 @@ def model_text(value: object) -> str:
     return str(value)
 
 
-def float_env(key: str, default: float) -> float:
-    try:
-        return float(env_value(key, str(default)) or default)
-    except ValueError:
-        return default
-
-
 def page_config(settings: Settings) -> None:
+    profile = current_project()
     st.header(t("配置", "Settings"))
     st.caption(
         t(
@@ -206,15 +240,15 @@ def page_config(settings: Settings) -> None:
                 t("提供方", "Provider"),
                 EVAL_PROVIDERS,
                 index=(
-                    EVAL_PROVIDERS.index(settings.eval_provider)
-                    if settings.eval_provider in EVAL_PROVIDERS
+                    EVAL_PROVIDERS.index(profile.judge.provider)
+                    if profile.judge.provider in EVAL_PROVIDERS
                     else 0
                 ),
                 key="eval_provider_select",
             )
             model = st.text_input(
                 t("模型名", "Model"),
-                value=env_value("EVAL_MODEL", settings.eval_model or ""),
+                value=profile.judge.model or "",
                 placeholder=t(
                     "留空使用默认模型", "Leave empty for default model"
                 ),
@@ -230,13 +264,13 @@ def page_config(settings: Settings) -> None:
             )
             base_url = st.text_input(
                 t("Base URL（可选）", "Base URL (optional)"),
-                value=env_value("EVAL_BASE_URL", settings.eval_base_url or ""),
+                value=profile.judge.base_url or "",
             )
             temperature = st.number_input(
                 "Temperature",
                 min_value=0.0,
                 max_value=2.0,
-                value=float_env("TEMPERATURE", 0.0),
+                value=profile.judge.temperature,
                 step=0.1,
             )
             save_eval = st.form_submit_button(
@@ -244,15 +278,18 @@ def page_config(settings: Settings) -> None:
             )
 
         if save_eval:
-            updates = {
-                "EVAL_PROVIDER": provider,
-                "EVAL_MODEL": model.strip(),
-                "EVAL_BASE_URL": base_url.strip(),
-                "TEMPERATURE": str(temperature),
-            }
+            profile.judge = JudgeConfig(
+                provider=provider,
+                model=model.strip() or None,
+                base_url=base_url.strip() or None,
+                temperature=temperature,
+            )
+            save_project(profile)
+            updates: dict[str, str] = {}
             if api_key.strip():
                 updates["EVAL_API_KEY"] = api_key.strip()
-            save_env_values(updates)
+            if updates:
+                save_env_values(updates)
             st.success(t("评测配置已保存", "Judge config saved"))
             st.rerun()
 
@@ -297,13 +334,12 @@ def page_config(settings: Settings) -> None:
 
     with right:
         st.subheader(t("被测 Agent", "Agent under test"))
-        current_agent_path = env_value("AGENT_PATH", settings.agent_path)
-        if "http_agent" in current_agent_path:
-            current_type = "http"
-        elif "DemoAgent" in current_agent_path:
-            current_type = "demo"
-        else:
-            current_type = "python"
+        current_agent_path = profile.agent.path
+        current_type = (
+            profile.agent.type
+            if profile.agent.type in AGENT_TYPES
+            else "python"
+        )
         agent_type = st.selectbox(
             t("接入方式", "Integration type"),
             [
@@ -322,15 +358,20 @@ def page_config(settings: Settings) -> None:
         st.caption(f"{t('当前', 'Current')}: {current_agent_path}")
 
         with st.form("agent_form"):
-            updates: dict[str, str] = {}
+            secret_updates: dict[str, str] = {}
+            env_error: str | None = None
             if agent_type == "demo":
-                updates = {
-                    "AGENT_PATH": "agent_eval.agent:DemoAgent",
-                }
+                new_agent = AgentConfig(
+                    type="demo",
+                    path="agent_eval.agent:DemoAgent",
+                    extra_paths="",
+                    env={},
+                )
             elif agent_type == "http":
+                env = {}
                 http_url = st.text_input(
                     t("Agent HTTP 地址", "Agent HTTP URL"),
-                    value=env_value("AGENT_HTTP_URL"),
+                    value=env.get("AGENT_HTTP_URL", ""),
                     placeholder="http://127.0.0.1:8000/chat",
                 )
                 http_key = st.text_input(
@@ -344,43 +385,48 @@ def page_config(settings: Settings) -> None:
                 )
                 http_input = st.text_input(
                     t("请求问题字段", "Request input field"),
-                    value=env_value("AGENT_HTTP_INPUT_FIELD", "input"),
+                    value=env.get("AGENT_HTTP_INPUT_FIELD", "input"),
                 )
                 http_output = st.text_input(
                     t("响应回答路径", "Response output path"),
-                    value=env_value("AGENT_HTTP_OUTPUT_FIELD", "output"),
+                    value=env.get("AGENT_HTTP_OUTPUT_FIELD", "output"),
                 )
                 http_context = st.text_input(
                     t("响应上下文路径", "Response context path"),
-                    value=env_value(
+                    value=env.get(
                         "AGENT_HTTP_CONTEXT_FIELD", "retrieval_context"
                     ),
                 )
                 http_tools = st.text_input(
                     t("响应工具路径", "Response tools path"),
-                    value=env_value(
-                        "AGENT_HTTP_TOOLS_FIELD", "tools_called"
-                    ),
+                    value=env.get("AGENT_HTTP_TOOLS_FIELD", "tools_called"),
                 )
-                updates = {
-                    "AGENT_PATH": "agents.http_agent:HttpAgent",
-                    "AGENT_HTTP_URL": http_url.strip(),
-                    "AGENT_HTTP_INPUT_FIELD": http_input.strip(),
-                    "AGENT_HTTP_OUTPUT_FIELD": http_output.strip(),
-                    "AGENT_HTTP_CONTEXT_FIELD": http_context.strip(),
-                    "AGENT_HTTP_TOOLS_FIELD": http_tools.strip(),
-                }
+                env.update(
+                    {
+                        "AGENT_HTTP_URL": http_url.strip(),
+                        "AGENT_HTTP_INPUT_FIELD": http_input.strip(),
+                        "AGENT_HTTP_OUTPUT_FIELD": http_output.strip(),
+                        "AGENT_HTTP_CONTEXT_FIELD": http_context.strip(),
+                        "AGENT_HTTP_TOOLS_FIELD": http_tools.strip(),
+                    }
+                )
+                new_agent = AgentConfig(
+                    type="http",
+                    path="agents.http_agent:HttpAgent",
+                    extra_paths="",
+                    env=env,
+                )
                 if http_key.strip():
-                    updates["AGENT_HTTP_API_KEY"] = http_key.strip()
+                    secret_updates["AGENT_HTTP_API_KEY"] = http_key.strip()
             else:
                 agent_path = st.text_input(
                     t("Python 模块路径", "Python module path"),
-                    value=current_agent_path,
+                    value=profile.agent.path,
                     placeholder="my_package.agent:MyAgent",
                 )
                 extra_path = st.text_input(
                     t("外部集成路径", "External integration path"),
-                    value=env_value("AGENT_EXTRA_PATH"),
+                    value=profile.agent.extra_paths,
                     placeholder=r"C:\path\to\integration",
                     help=t(
                         "多个路径用分号 ; 分隔；平台会把这些目录加入 import 路径。",
@@ -388,19 +434,58 @@ def page_config(settings: Settings) -> None:
                         "These directories are added to Python's import path.",
                     ),
                 )
-                updates = {
-                    "AGENT_PATH": agent_path.strip(),
-                    "AGENT_EXTRA_PATH": extra_path.strip(),
-                }
+                env_json = st.text_area(
+                    t("Agent 环境变量（JSON）", "Agent environment (JSON)"),
+                    value=json.dumps(
+                        profile.agent.env, ensure_ascii=False, indent=2
+                    ),
+                    height=140,
+                )
+                try:
+                    env = json.loads(env_json) if env_json.strip() else {}
+                    if not isinstance(env, dict):
+                        raise ValueError("environment must be a JSON object")
+                    env = {str(key): str(value) for key, value in env.items()}
+                except Exception as exc:
+                    env_error = str(exc)
+                    env = {}
+                new_agent = AgentConfig(
+                    type="python",
+                    path=agent_path.strip(),
+                    extra_paths=extra_path.strip(),
+                    env=env,
+                )
 
             save_agent = st.form_submit_button(
                 t("保存 Agent 配置", "Save Agent config"), type="primary"
             )
 
         if save_agent:
-            save_env_values(updates)
-            st.success(t("Agent 配置已保存", "Agent config saved"))
-            st.rerun()
+            if env_error:
+                st.error(
+                    f"{t('环境变量 JSON 无效', 'Invalid environment JSON')}: "
+                    f"{env_error}"
+                )
+            else:
+                if any(
+                    marker in key.upper()
+                    for key in new_agent.env
+                    for marker in ("API_KEY", "SECRET", "TOKEN")
+                ):
+                    st.error(
+                        t(
+                            "密钥不能写进项目 Profile，请把密钥放到 .env。",
+                            "Secrets must not be stored in the project profile. "
+                            "Put them in .env instead.",
+                        )
+                    )
+                else:
+                    profile.agent = new_agent
+                    save_project(profile)
+                    if secret_updates:
+                        save_env_values(secret_updates)
+                    st.success(t("Agent 配置已保存", "Agent config saved"))
+                    st.rerun()
 
         if st.button(
             t(
@@ -410,7 +495,10 @@ def page_config(settings: Settings) -> None:
         ):
             try:
                 current = current_settings()
-                agent = resolve_agent(current.agent_path)
+                agent = resolve_agent(
+                    current.agent_path,
+                    current.agent_extra_path,
+                )
                 if hasattr(agent, "is_ready") and not agent.is_ready():
                     st.error(
                         t(
@@ -441,26 +529,68 @@ def page_config(settings: Settings) -> None:
                     f"{type(exc).__name__}: {exc}"
                 )
 
+        if agent_type == "python":
+            with st.expander(
+                t("生成 Python 适配器模板", "Generate Python adapter template")
+            ):
+                st.caption(
+                    t(
+                        "生成一个 Echo 适配器作为起点；已有文件不会被覆盖。",
+                        "Generate an Echo adapter as a starting point; "
+                        "existing files are not overwritten.",
+                    )
+                )
+                if st.button(
+                    t("生成适配器", "Generate adapter"),
+                    key="generate_adapter_template",
+                ):
+                    extra = profile.agent.extra_paths.split(os.pathsep)[0]
+                    integration_dir = (
+                        Path(extra)
+                        if extra
+                        else PROJECT_ROOT / "integrations" / profile.name
+                    )
+                    if not integration_dir.is_absolute():
+                        integration_dir = PROJECT_ROOT / integration_dir
+                    created = generate_adapter_template(integration_dir)
+                    if created:
+                        profile.agent.extra_paths = str(integration_dir)
+                        profile.agent.path = "agent_adapter:MyAgent"
+                        save_project(profile)
+                        st.success(str(created))
+                        st.rerun()
+                    else:
+                        st.info(
+                            t(
+                                "适配器已存在，没有覆盖。",
+                                "Adapter already exists; not overwritten.",
+                            )
+                        )
+
     st.divider()
     st.subheader(t("平台设置", "Platform settings"))
     with st.form("paths_form"):
         cases_dir_value = st.text_input(
             t("用例目录", "Cases directory"),
-            value=env_value("CASES_DIR", settings.cases_dir),
+            value=profile.cases_dir,
             help=t(
                 "相对路径按平台目录解析；外部集成可以使用绝对路径。",
                 "Relative paths are resolved from the platform directory. "
                 "External integrations may use absolute paths.",
             ),
         )
+        results_dir_value = st.text_input(
+            t("结果目录", "Results directory"),
+            value=profile.results_dir,
+        )
         save_paths = st.form_submit_button(
-            t("保存用例目录", "Save cases directory")
+            t("保存目录配置", "Save directory settings")
         )
     if save_paths:
-        save_env_values(
-            {"CASES_DIR": cases_dir_value.strip() or "testcases"}
-        )
-        st.success(t("用例目录已保存", "Cases directory saved"))
+        profile.cases_dir = cases_dir_value.strip() or "testcases"
+        profile.results_dir = results_dir_value.strip() or "results"
+        save_project(profile)
+        st.success(t("目录配置已保存", "Directory settings saved"))
         st.rerun()
 
 
@@ -513,6 +643,40 @@ def page_cases(settings: Settings) -> None:
             )
         )
 
+    with st.expander(t("生成示例用例", "Generate sample cases")):
+        st.caption(
+            t(
+                "生成一条离线 smoke 用例和一条 answer_relevancy/task_completion 评测用例；已有文件不会被覆盖。",
+                "Generate an offline smoke case and an answer_relevancy/"
+                "task_completion case. Existing files are not overwritten.",
+            )
+        )
+        if st.button(
+            t("生成 smoke + eval", "Generate smoke + eval"),
+            key="generate_case_templates",
+        ):
+            profile = current_project()
+            created = generate_case_templates(
+                case_dir(settings), profile.agent.type
+            )
+            if created:
+                st.success(
+                    t(
+                        f"已生成 {len(created)} 个文件。",
+                        f"Generated {len(created)} file(s).",
+                    )
+                )
+                for path in created:
+                    st.code(str(path))
+                st.rerun()
+            else:
+                st.info(
+                    t(
+                        "smoke.yaml / eval.yaml 已存在。",
+                        "smoke.yaml / eval.yaml already exist.",
+                    )
+                )
+
     edit_modes = {
         "table": ("表格编辑", "Table editor"),
         "yaml": ("YAML 高级编辑", "YAML advanced editor"),
@@ -534,6 +698,9 @@ def page_cases(settings: Settings) -> None:
             width="stretch",
             hide_index=True,
             column_config={
+                "ID": st.column_config.TextColumn(
+                    t("ID", CASE_COLUMN_LABELS["ID"])
+                ),
                 "用例名称": st.column_config.TextColumn(
                     t("用例名称", CASE_COLUMN_LABELS["用例名称"])
                 ),
@@ -542,6 +709,10 @@ def page_cases(settings: Settings) -> None:
                 ),
                 "期望输出": st.column_config.TextColumn(
                     t("期望输出", CASE_COLUMN_LABELS["期望输出"]),
+                    width="medium",
+                ),
+                "上下文(JSON)": st.column_config.TextColumn(
+                    t("上下文(JSON)", CASE_COLUMN_LABELS["上下文(JSON)"]),
                     width="medium",
                 ),
                 "指标": st.column_config.SelectboxColumn(
@@ -554,6 +725,16 @@ def page_cases(settings: Settings) -> None:
                     max_value=1.0,
                     step=0.05,
                     format="%.2f",
+                ),
+                "重复次数": st.column_config.NumberColumn(
+                    t("重复次数", CASE_COLUMN_LABELS["重复次数"]),
+                    min_value=1,
+                    max_value=10,
+                    step=1,
+                ),
+                "聚合方式": st.column_config.SelectboxColumn(
+                    t("聚合方式", CASE_COLUMN_LABELS["聚合方式"]),
+                    options=["median", "mean"],
                 ),
                 "参数(JSON)": st.column_config.TextColumn(
                     t("参数(JSON)", CASE_COLUMN_LABELS["参数(JSON)"]),
@@ -705,6 +886,7 @@ def render_run(run: dict) -> None:
     )
 
     labels = {
+        "case_id": t("Case ID", "Case ID"),
         "case": t("用例", "Case"),
         "input": t("输入", "Input"),
         "output": t("Agent 输出", "Agent output"),
@@ -714,6 +896,8 @@ def render_run(run: dict) -> None:
         "result": t("结果", "Result"),
         "reason": t("原因/错误", "Reason/Error"),
         "elapsed": t("耗时(s)", "Elapsed(s)"),
+        "repeats": t("重复次数", "Repeats"),
+        "variance": t("分数方差", "Score variance"),
     }
     c1, c2, c3, c4 = st.columns(4)
     c1.metric(
@@ -729,12 +913,14 @@ def render_run(run: dict) -> None:
         f"{summary.get('passed_metrics', 0)}/{summary.get('total_metrics', 0)}",
     )
     c4.metric(t("耗时", "Elapsed"), f"{run.get('elapsed', 0):.1f}s")
+    render_run_charts(run)
 
     rows = []
     for case_result in run["results"]:
         for metric in case_result["metrics"]:
             rows.append(
                 {
+                    labels["case_id"]: case_result.get("case_id") or "",
                     labels["case"]: case_result["name"],
                     labels["input"]: case_result["input"],
                     labels["output"]: case_result.get("actual_output") or "",
@@ -750,6 +936,8 @@ def render_run(run: dict) -> None:
                     or translate_runtime_error(metric.get("error"))
                     or "",
                     labels["elapsed"]: metric.get("elapsed", 0.0),
+                    labels["repeats"]: metric.get("repeats", 1),
+                    labels["variance"]: metric.get("variance"),
                 }
             )
     frame = pd.DataFrame(rows)
@@ -758,6 +946,9 @@ def render_run(run: dict) -> None:
         width="stretch",
         hide_index=True,
         column_config={
+            labels["case_id"]: st.column_config.TextColumn(
+                labels["case_id"]
+            ),
             labels["input"]: st.column_config.TextColumn(
                 labels["input"], width="large"
             ),
@@ -775,6 +966,12 @@ def render_run(run: dict) -> None:
             ),
             labels["elapsed"]: st.column_config.NumberColumn(
                 labels["elapsed"], format="%.2f"
+            ),
+            labels["repeats"]: st.column_config.NumberColumn(
+                labels["repeats"], format="%d"
+            ),
+            labels["variance"]: st.column_config.NumberColumn(
+                labels["variance"], format="%.4f"
             ),
         },
     )
@@ -854,6 +1051,37 @@ def render_run(run: dict) -> None:
                 file_name=f"{run['run_id']}_{trace_case['name']}_trace.json",
                 mime="application/json",
             )
+
+    snapshot_cases = [
+        case for case in run["results"] if case.get("case_snapshot")
+    ]
+    with st.expander(
+        t(
+            f"查看用例快照（{len(snapshot_cases)} 条）",
+            f"View case snapshots ({len(snapshot_cases)})",
+        )
+    ):
+        if not snapshot_cases:
+            st.info(
+                t(
+                    "这次运行没有保存用例快照。",
+                    "This run has no saved case snapshots.",
+                )
+            )
+        else:
+            snapshot_labels = [
+                f"{case.get('case_id') or ''} · {case['name']}"
+                for case in snapshot_cases
+            ]
+            selected_snapshot = st.selectbox(
+                t("选择用例", "Select case"),
+                snapshot_labels,
+                key=f"snapshot_select_{run['run_id']}",
+            )
+            snapshot_case = snapshot_cases[
+                snapshot_labels.index(selected_snapshot)
+            ]
+            st.json(snapshot_case.get("case_snapshot"))
 
     download_col1, download_col2 = st.columns(2)
     with download_col1:
@@ -952,7 +1180,10 @@ def render_job_monitor(job_id: str) -> None:
                             )
                         )
                         return
-                    agent = resolve_agent(current.agent_path)
+                    agent = resolve_agent(
+                        current.agent_path,
+                        current.agent_extra_path,
+                    )
                     if hasattr(agent, "is_ready") and not agent.is_ready():
                         st.error(
                             t(
@@ -1019,34 +1250,34 @@ def page_run(settings: Settings) -> None:
     selected_cases = [
         cases[labels.index(label)] for label in selected_labels
     ]
-    needs_trace = any(
-        metric.name in TRACE_METRICS
+    needs_llm = any(
+        metric.name in LLM_METRICS
         for case in selected_cases
         for metric in case.metrics
     )
-    if needs_trace:
-        st.caption(
+    issues = validate_cases(
+        selected_cases,
+        judge_available=settings.judge_available(),
+        require_judge=needs_llm,
+    )
+    pre_errors = validation_errors(issues)
+    pre_warnings = validation_warnings(issues)
+    if pre_errors:
+        with st.expander(
+            t("运行前预检错误", "Pre-run validation errors"),
+            expanded=True,
+        ):
+            for issue in pre_errors:
+                st.error(issue.text(get_lang()))
+    if pre_warnings:
+        with st.expander(
             t(
-                "轨迹指标需要被测 Agent 返回 trajectory/trace；"
-                "请确认外部适配器支持轨迹采集。",
-                "Trajectory metrics require the Agent to return trajectory/trace. "
-                "Confirm that the adapter supports trajectory capture.",
+                f"运行前提示（{len(pre_warnings)}）",
+                f"Pre-run warnings ({len(pre_warnings)})",
             )
-        )
-    if any(
-        metric.name in {"plan_adherence", "plan_quality"}
-        for case in selected_cases
-        for metric in case.metrics
-    ):
-        st.info(
-            t(
-                "plan_adherence / plan_quality 只有在轨迹中包含计划或推理步骤时才有意义；"
-                "没有显式计划时可能返回“无计划”的结果。",
-                "plan_adherence / plan_quality are meaningful only when the "
-                "trajectory contains plan or reasoning steps. Without an explicit "
-                "plan they may report 'no plan'.",
-            )
-        )
+        ):
+            for issue in pre_warnings:
+                st.warning(issue.text(get_lang()))
 
     if selected_cases:
         preview_rows = []
@@ -1078,13 +1309,8 @@ def page_run(settings: Settings) -> None:
             f"Start background run ({len(selected_cases)} case(s))",
         ),
         type="primary",
-        disabled=not selected_cases,
+        disabled=not selected_cases or bool(pre_errors),
     ):
-        needs_llm = any(
-            metric.name in LLM_METRICS
-            for case in selected_cases
-            for metric in case.metrics
-        )
         try:
             judge_model = settings.build_judge_model()
         except Exception as exc:
@@ -1105,7 +1331,10 @@ def page_run(settings: Settings) -> None:
             return
 
         try:
-            agent = resolve_agent(settings.agent_path)
+            agent = resolve_agent(
+                settings.agent_path,
+                settings.agent_extra_path,
+            )
             if hasattr(agent, "is_ready") and not agent.is_ready():
                 st.error(
                     t(
@@ -1122,6 +1351,7 @@ def page_run(settings: Settings) -> None:
             return
 
         try:
+            profile = current_project()
             job = start_job(
                 selected_cases,
                 agent,
@@ -1129,6 +1359,8 @@ def page_run(settings: Settings) -> None:
                 case_file=selected_name,
                 agent_label=settings.agent_path,
                 judge_label=judge_label(settings),
+                project=profile.name,
+                results_dir_snapshot=settings.results_dir,
             )
         except Exception as exc:
             st.error(
@@ -1139,7 +1371,8 @@ def page_run(settings: Settings) -> None:
         st.session_state["active_job_id"] = job["job_id"]
         st.rerun()
 
-    jobs = list_jobs(15)
+    profile = current_project()
+    jobs = list_jobs(15, project=profile.name)
     if not jobs:
         st.info(
             t(
@@ -1180,8 +1413,16 @@ def page_run(settings: Settings) -> None:
                 st.rerun()
 
 
-def page_history() -> None:
+def page_history(settings: Settings) -> None:
     st.header(t("历史", "History"))
+    case_id_by_name: dict[str, str] = {}
+    try:
+        for case_path in case_files(settings):
+            for case in load_cases(case_path):
+                if case.id:
+                    case_id_by_name[case.name] = case.id
+    except Exception:
+        pass
     runs = list_runs()
     if not runs:
         st.info(t("还没有运行记录。", "No run history yet."))
@@ -1209,6 +1450,7 @@ def page_history() -> None:
         width="stretch",
         hide_index=True,
     )
+    render_history_charts(runs)
 
     st.divider()
     st.subheader(t("运行对比", "Run comparison"))
@@ -1261,7 +1503,11 @@ def page_history() -> None:
                 )
             )
 
-        rows, comparison = compare_runs(baseline, candidate)
+        rows, comparison = compare_runs(
+            baseline,
+            candidate,
+            case_id_by_name=case_id_by_name,
+        )
         c1, c2, c3, c4 = st.columns(4)
         c1.metric(
             t("通过率变化", "Pass rate change"),
@@ -1301,6 +1547,7 @@ def page_history() -> None:
                     ),
                 },
             )
+            render_comparison_chart(rows)
             st.download_button(
                 t("下载对比 CSV", "Download comparison CSV"),
                 data=display_compare.to_csv(index=False).encode("utf-8-sig"),
@@ -1327,7 +1574,7 @@ def page_history() -> None:
 def main() -> None:
     st.sidebar.title("🧪 VeriAgent")
     if "lang" not in st.session_state:
-        st.session_state["lang"] = env_value("UI_LANG", "zh")
+        st.session_state["lang"] = language_preference()
     current_language_label = next(
         (
             label
@@ -1344,7 +1591,7 @@ def main() -> None:
     )
     set_lang(LANG_OPTIONS[language_label])
     if st.session_state.get("lang_saved") != get_lang():
-        save_env_values({"UI_LANG": get_lang()})
+        save_preferences({"lang": get_lang()})
         st.session_state["lang_saved"] = get_lang()
     st.sidebar.caption(
         t(
@@ -1353,6 +1600,37 @@ def main() -> None:
         )
     )
     try:
+        projects = list_projects()
+    except Exception as exc:
+        st.error(
+            f"{t('项目配置读取失败', 'Failed to load project profiles')}: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        st.stop()
+    project_names = [project.name for project in projects]
+    forced_project = os.getenv("VERIAGENT_PROJECT")
+    active_project = forced_project or active_project_name() or project_names[0]
+    if active_project not in project_names:
+        active_project = project_names[0]
+    project_key = "active_project_select"
+    project_kwargs = {
+        "label": t("项目", "Project"),
+        "options": project_names,
+        "key": project_key,
+    }
+    if project_key in st.session_state:
+        if st.session_state[project_key] not in project_names:
+            st.session_state[project_key] = active_project
+    else:
+        project_kwargs["index"] = project_names.index(active_project)
+    selected_project = st.sidebar.selectbox(**project_kwargs)
+    if selected_project != active_project:
+        set_active_project(selected_project)
+        os.environ["VERIAGENT_PROJECT"] = selected_project
+        st.session_state.pop("active_job_id", None)
+        st.rerun()
+
+    try:
         settings = current_settings()
     except Exception as exc:
         st.error(
@@ -1360,19 +1638,28 @@ def main() -> None:
             f"{type(exc).__name__}: {exc}"
         )
         st.stop()
+    st.sidebar.caption(
+        f"{t('项目', 'Project')}: {current_project().name}"
+    )
 
     page_keys = list(PAGES)
     page_labels = [t(*PAGES[key]) for key in page_keys]
     current_page_key = st.session_state.get("nav_page_key", "settings")
     if current_page_key not in page_keys:
         current_page_key = "settings"
-    selected_page_label = st.sidebar.radio(
-        t("导航", "Navigation"),
-        page_labels,
-        index=page_keys.index(current_page_key),
-        label_visibility="collapsed",
-        key=f"nav_page_{get_lang()}",
-    )
+    nav_key = f"nav_page_{get_lang()}"
+    nav_kwargs = {
+        "label": t("导航", "Navigation"),
+        "options": page_labels,
+        "label_visibility": "collapsed",
+        "key": nav_key,
+    }
+    if nav_key in st.session_state:
+        if st.session_state[nav_key] not in page_labels:
+            st.session_state[nav_key] = t(*PAGES[current_page_key])
+    else:
+        nav_kwargs["index"] = page_keys.index(current_page_key)
+    selected_page_label = st.sidebar.radio(**nav_kwargs)
     page = page_keys[page_labels.index(selected_page_label)]
     st.session_state["nav_page_key"] = page
     st.sidebar.divider()
@@ -1385,14 +1672,16 @@ def main() -> None:
     else:
         st.sidebar.warning(t("评测模型未配置", "Judge model not configured"))
 
-    if page == "settings":
+    if page == "wizard":
+        render_quickstart()
+    elif page == "settings":
         page_config(settings)
     elif page == "cases":
         page_cases(settings)
     elif page == "run":
         page_run(settings)
     else:
-        page_history()
+        page_history(settings)
 
 
 if __name__ == "__main__":

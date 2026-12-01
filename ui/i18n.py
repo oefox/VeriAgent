@@ -6,6 +6,7 @@ import streamlit as st
 
 LANG_OPTIONS = {"中文": "zh", "English": "en"}
 PAGES = {
+    "wizard": ("快速开始", "Getting Started"),
     "settings": ("配置", "Settings"),
     "cases": ("用例", "Cases"),
     "run": ("运行", "Run"),

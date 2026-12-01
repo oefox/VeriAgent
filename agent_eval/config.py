@@ -31,6 +31,7 @@ class Settings(BaseSettings):
 
     # 被测试 Agent
     agent_path: str = "agent_eval.agent:DemoAgent"
+    agent_extra_path: str = ""
 
     # 用例与结果
     cases_dir: str = "testcases"

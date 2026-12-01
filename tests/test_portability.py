@@ -31,7 +31,25 @@ def test_gitignore_protects_local_secrets_and_runtime_data():
         ".env",
         ".venv/",
         "results/",
+        "projects/",
+        "ui_preferences.json",
         ".streamlit/secrets.toml",
     )
     for entry in required:
         assert entry in content, f".gitignore must protect {entry}"
+
+
+def test_env_example_contains_secrets_only():
+    content = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "EVAL_API_KEY" in content
+    for non_secret in (
+        "AGENT_PATH",
+        "CASES_DIR",
+        "RESULTS_DIR",
+        "EVAL_PROVIDER",
+        "EVAL_MODEL",
+        "UI_LANG",
+    ):
+        assert non_secret not in content, (
+            f".env.example should not contain project setting {non_secret}"
+        )

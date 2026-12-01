@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from statistics import fmean, median, pvariance
 from typing import Any, Callable
 
 from agent_eval.agent import Agent
@@ -54,6 +55,10 @@ def run_cases(
                         "success": False,
                         "reason": None,
                         "error": "该用例没有配置指标",
+                        "repeats": 0,
+                        "aggregate": None,
+                        "repeat_scores": [],
+                        "variance": None,
                         "elapsed": 0.0,
                     }
                 )
@@ -75,38 +80,71 @@ def run_cases(
                                 "该指标需要轨迹数据，但 Agent 没有返回 "
                                 "trajectory/trace。请检查适配器的轨迹采集配置。"
                             ),
+                            "repeats": spec.repeats,
+                            "aggregate": spec.aggregate,
+                            "repeat_scores": [],
+                            "variance": None,
                             "elapsed": 0.0,
                         }
                     )
                     continue
                 try:
-                    metric = build_metric(
-                        spec,
-                        judge_model=judge_model,
-                        available_tools=case.available_tools,
-                    )
-                    score = metric.measure(
-                        test_case, _show_indicator=False
-                    )
-                    if score is None:
-                        score = getattr(metric, "score", None)
-                    numeric_score = (
-                        None if score is None else float(score)
-                    )
-                    success = getattr(metric, "success", None)
-                    if success is None:
-                        success = (
-                            numeric_score is not None
-                            and numeric_score >= spec.threshold
+                    repeat_scores = []
+                    reasons = []
+                    repeat_errors = []
+                    for _ in range(spec.repeats):
+                        metric = build_metric(
+                            spec,
+                            judge_model=judge_model,
+                            available_tools=case.available_tools,
                         )
+                        score = metric.measure(
+                            test_case, _show_indicator=False
+                        )
+                        if score is None:
+                            score = getattr(metric, "score", None)
+                        if score is not None:
+                            repeat_scores.append(float(score))
+                        reason = getattr(metric, "reason", None)
+                        if reason:
+                            reasons.append(str(reason))
+                        if score is None:
+                            repeat_errors.append(
+                                "metric returned no score"
+                            )
+                    if not repeat_scores:
+                        raise RuntimeError(
+                            "; ".join(repeat_errors)
+                            or "metric returned no score"
+                        )
+                    numeric_score = (
+                        median(repeat_scores)
+                        if spec.aggregate == "median"
+                        else fmean(repeat_scores)
+                    )
+                    variance = (
+                        pvariance(repeat_scores)
+                        if len(repeat_scores) > 1
+                        else 0.0
+                    )
+                    success = numeric_score >= spec.threshold
+                    unique_reasons = list(dict.fromkeys(reasons))
                     metric_rows.append(
                         {
                             "metric": spec.name,
                             "score": numeric_score,
                             "threshold": spec.threshold,
                             "success": bool(success),
-                            "reason": getattr(metric, "reason", None),
-                            "error": None,
+                            "reason": " | ".join(unique_reasons) or None,
+                            "error": (
+                                "; ".join(repeat_errors)
+                                if repeat_errors
+                                else None
+                            ),
+                            "repeats": spec.repeats,
+                            "aggregate": spec.aggregate,
+                            "repeat_scores": repeat_scores,
+                            "variance": variance,
                             "elapsed": round(
                                 time.perf_counter() - metric_started, 3
                             ),
@@ -123,6 +161,10 @@ def run_cases(
                             "success": False,
                             "reason": None,
                             "error": f"{type(exc).__name__}: {exc}",
+                            "repeats": spec.repeats,
+                            "aggregate": spec.aggregate,
+                            "repeat_scores": [],
+                            "variance": None,
                             "elapsed": round(
                                 time.perf_counter() - metric_started, 3
                             ),
@@ -137,6 +179,10 @@ def run_cases(
                     "success": False,
                     "reason": None,
                     "error": agent_error,
+                    "repeats": 0,
+                    "aggregate": None,
+                    "repeat_scores": [],
+                    "variance": None,
                     "elapsed": 0.0,
                 }
             )
@@ -147,8 +193,10 @@ def run_cases(
             and all(row["success"] for row in metric_rows)
         )
         case_result = {
+                "case_id": case.id,
                 "name": case.name,
                 "input": case.input,
+                "case_snapshot": case.model_dump(mode="json"),
                 "actual_output": (
                     test_case.actual_output if test_case is not None else None
                 ),

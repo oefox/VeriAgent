@@ -12,11 +12,15 @@ import yaml
 from agent_eval.cases import EvalCase, MetricSpec
 
 CASE_COLUMNS = [
+    "ID",
     "用例名称",
     "输入",
     "期望输出",
+    "上下文(JSON)",
     "指标",
     "阈值",
+    "重复次数",
+    "聚合方式",
     "参数(JSON)",
     "标签",
 ]
@@ -31,11 +35,19 @@ def cases_to_rows(cases: list[EvalCase]) -> pd.DataFrame:
         for metric in metrics:
             rows.append(
                 {
+                    "ID": case.id or "",
                     "用例名称": case.name,
                     "输入": case.input,
                     "期望输出": case.expected_output or "",
+                    "上下文(JSON)": (
+                        json.dumps(case.context, ensure_ascii=False)
+                        if case.context
+                        else ""
+                    ),
                     "指标": metric.name,
                     "阈值": metric.threshold,
+                    "重复次数": metric.repeats,
+                    "聚合方式": metric.aggregate,
                     "参数(JSON)": (
                         json.dumps(metric.params, ensure_ascii=False)
                         if metric.params
@@ -84,13 +96,28 @@ def rows_to_cases(df: pd.DataFrame) -> tuple[list[EvalCase], list[str]]:
             except (TypeError, ValueError):
                 errors.append(f"{name}: 阈值必须是数字")
                 continue
-            metrics.append(
-                MetricSpec(
-                    name=metric_name,
-                    threshold=threshold,
-                    params=params,
+            try:
+                repeats = (
+                    int(float(row["重复次数"]))
+                    if str(row["重复次数"]).strip()
+                    else 1
                 )
-            )
+            except (TypeError, ValueError):
+                errors.append(f"{name}: 重复次数必须是整数")
+                continue
+            aggregate = str(row["聚合方式"]).strip() or "median"
+            try:
+                metrics.append(
+                    MetricSpec(
+                        name=metric_name,
+                        threshold=threshold,
+                        params=params,
+                        repeats=repeats,
+                        aggregate=aggregate,
+                    )
+                )
+            except Exception as exc:
+                errors.append(f"{name}: 指标参数错误：{exc}")
 
         if not metrics:
             errors.append(f"{name}: 至少配置一个指标")
@@ -102,11 +129,17 @@ def rows_to_cases(df: pd.DataFrame) -> tuple[list[EvalCase], list[str]]:
             if tag.strip()
         ]
         try:
+            raw_context = str(first["上下文(JSON)"]).strip()
+            context = json.loads(raw_context) if raw_context else []
+            if not isinstance(context, list):
+                raise ValueError("上下文必须是 JSON 列表")
             cases.append(
                 EvalCase(
+                    id=str(first["ID"]).strip() or None,
                     name=name,
                     input=input_text,
                     expected_output=str(first["期望输出"]).strip() or None,
+                    context=[str(item) for item in context],
                     metrics=metrics,
                     tags=tags,
                 )

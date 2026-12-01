@@ -1,5 +1,6 @@
 # 离线轨迹评测：不需要 LLM 裁判，验证 DemoAgent 的步骤树能被 DeepEval 读取。
-- name: DemoAgent 计算轨迹
+- id: trajectory-demo-math-001
+  name: DemoAgent 计算轨迹
   input: 1+1等于几
   expected_output: "2"
   tags: [trajectory, smoke]

@@ -126,9 +126,14 @@ class DemoAgent:
         )
 
 
-def resolve_agent(path: str) -> Agent:
+def resolve_agent(path: str, extra_paths: str | None = None) -> Agent:
     """按 ``module:attr`` 形式加载 Agent；类会先实例化，函数/对象直接使用。"""
-    for entry in os.getenv("AGENT_EXTRA_PATH", "").split(os.pathsep):
+    entries = (
+        os.getenv("AGENT_EXTRA_PATH", "")
+        if extra_paths is None
+        else extra_paths
+    )
+    for entry in entries.split(os.pathsep):
         entry = entry.strip()
         if entry and entry not in sys.path:
             sys.path.insert(0, entry)

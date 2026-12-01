@@ -25,6 +25,7 @@ class AgentHarness:
             input=case.input,
             actual_output=result.output,
             expected_output=case.expected_output,
+            context=case.context or None,
             retrieval_context=result.retrieval_context
             or case.retrieval_context
             or None,

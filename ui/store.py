@@ -60,9 +60,18 @@ def new_run_id() -> str:
     return f"{stamp}_{uuid4().hex[:6]}"
 
 
-def save_run(run: dict[str, Any]) -> Path:
-    runs_dir().mkdir(parents=True, exist_ok=True)
-    path = runs_dir() / f"{run['run_id']}.json"
+def save_run(
+    run: dict[str, Any],
+    results_dir_override: str | Path | None = None,
+) -> Path:
+    base = (
+        Path(results_dir_override)
+        if results_dir_override is not None
+        else results_dir()
+    )
+    target_dir = base / "runs"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = target_dir / f"{run['run_id']}.json"
     path.write_text(
         json.dumps(run, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",

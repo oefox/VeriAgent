@@ -26,7 +26,7 @@ _CANCEL_EVENTS: dict[str, threading.Event] = {}
 _EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="agent-eval-job"
 )
-_RECOVERED = False
+_RECOVERED_DIR: str | None = None
 
 
 def _new_job_id() -> str:
@@ -34,13 +34,14 @@ def _new_job_id() -> str:
     return f"{stamp}_{uuid4().hex[:6]}"
 
 
-def _job_path(job_id: str) -> Path:
-    return jobs_dir() / f"{job_id}.json"
+def _job_path(job: dict[str, Any]) -> Path:
+    base = Path(job.get("results_dir") or results_dir())
+    return base / "jobs" / f"{job['job_id']}.json"
 
 
 def _write_job(job: dict[str, Any]) -> None:
-    jobs_dir().mkdir(parents=True, exist_ok=True)
-    path = _job_path(job["job_id"])
+    path = _job_path(job)
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(
         json.dumps(job, ensure_ascii=False, indent=2, default=str),
@@ -51,9 +52,10 @@ def _write_job(job: dict[str, Any]) -> None:
 
 def recover_jobs() -> None:
     """Load jobs from disk and mark old in-flight jobs interrupted."""
-    global _RECOVERED
+    global _RECOVERED_DIR
     with _LOCK:
-        if _RECOVERED:
+        current_dir = str(results_dir().resolve())
+        if _RECOVERED_DIR == current_dir:
             return
         jobs_dir().mkdir(parents=True, exist_ok=True)
         for path in jobs_dir().glob("*.json"):
@@ -63,6 +65,8 @@ def recover_jobs() -> None:
                 continue
             job_id = job.get("job_id") or path.stem
             job["job_id"] = job_id
+            job.setdefault("project", "default")
+            job.setdefault("results_dir", str(results_dir()))
             if job_id in _JOBS:
                 continue
             if job.get("status") in {"running", "cancelling"}:
@@ -73,7 +77,7 @@ def recover_jobs() -> None:
                 job["updated_at"] = now_iso()
                 _write_job(job)
             _JOBS[job_id] = job
-        _RECOVERED = True
+        _RECOVERED_DIR = current_dir
 
 
 def start_job(
@@ -84,6 +88,8 @@ def start_job(
     case_file: str,
     agent_label: str,
     judge_label: str,
+    project: str = "default",
+    results_dir_snapshot: str | Path | None = None,
     initial_results: list[dict[str, Any]] | None = None,
     total_cases: int | None = None,
 ) -> dict[str, Any]:
@@ -105,6 +111,12 @@ def start_job(
             "current_case": None,
             "message": "任务已创建",
             "case_file": case_file,
+            "project": project,
+            "results_dir": str(
+                Path(results_dir_snapshot).expanduser()
+                if results_dir_snapshot is not None
+                else results_dir()
+            ),
             "agent": agent_label,
             "judge": judge_label,
             "case_snapshots": [
@@ -191,7 +203,10 @@ def _run_job(
             job["updated_at"] = now_iso()
             if job["status"] == "completed":
                 run = _job_run_payload(job)
-                save_run(run)
+                save_run(
+                    run,
+                    results_dir_override=job.get("results_dir"),
+                )
                 job["run_id"] = run["run_id"]
             _write_job(job)
     except RunCancelled:
@@ -221,6 +236,7 @@ def _job_run_payload(job: dict[str, Any]) -> dict[str, Any]:
         "created_at": job.get("created_at") or now_iso(),
         "agent": job.get("agent"),
         "judge": job.get("judge"),
+        "project": job.get("project", "default"),
         "cases_file": job.get("case_file"),
         "elapsed": job.get("elapsed", 0.0),
         "summary": job.get("summary") or summarize(job.get("results") or []),
@@ -235,10 +251,17 @@ def get_job(job_id: str) -> dict[str, Any] | None:
         return dict(job) if job else None
 
 
-def list_jobs(limit: int = 20) -> list[dict[str, Any]]:
+def list_jobs(
+    limit: int = 20,
+    project: str | None = None,
+) -> list[dict[str, Any]]:
     recover_jobs()
     with _LOCK:
-        jobs = [dict(job) for job in _JOBS.values()]
+        jobs = [
+            dict(job)
+            for job in _JOBS.values()
+            if project is None or job.get("project", "default") == project
+        ]
     jobs.sort(key=lambda job: job.get("updated_at", ""), reverse=True)
     return jobs[:limit]
 
@@ -289,6 +312,8 @@ def resume_job(job_id: str, agent: Any, judge_model: Any) -> dict[str, Any]:
             case_file=job["case_file"],
             agent_label=job["agent"],
             judge_label=job["judge"],
+            project=job.get("project", "default"),
+            results_dir_snapshot=job.get("results_dir"),
             initial_results=job.get("results") or [],
             total_cases=job.get("total"),
         )

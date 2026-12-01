@@ -160,19 +160,23 @@ return AgentResult(output=result.answer, trajectory=trajectory)
 
 ### 3. 配置平台
 
-环境变量方式：
+推荐先在侧边栏“快速开始”创建项目。它会创建 `projects/<name>.yaml`；
+Agent/模型配置仍然在“配置”页完成：
 
-```powershell
-$env:AGENT_EXTRA_PATH = "<path-to-integration>"
-$env:AGENT_PATH = "my_agent_adapter:MyAgent"
-$env:CASES_DIR = "<path-to-integration>/testcases"
-$env:RESULTS_DIR = "<path-to-integration>/results"
-
-cd VeriAgent
-.\run_ui.bat
+```yaml
+name: my-agent
+agent:
+  type: python
+  path: my_agent_adapter:MyAgent
+  extra_paths: <path-to-integration>
+cases_dir: <path-to-integration>/testcases
+results_dir: <path-to-integration>/results
+judge:
+  provider: deepseek
+  model: deepseek-flash
 ```
 
-也可以在 UI 的“配置”页：
+也可以进入 UI 的“配置”页编辑当前项目：
 
 - 接入方式选 **Python 模块**
 - 填 Python 模块路径：`my_agent_adapter:MyAgent`
@@ -184,14 +188,15 @@ cd VeriAgent
 
 评测模型不是被测 Agent 的模型，它是 DeepEval 的裁判模型。
 
-在平台“配置”页填：
+在平台“配置”页或当前项目 Profile 的 `judge` 段填：
 
 - 提供方：OpenAI / DeepSeek
 - 模型名
 - API Key
 - Base URL（可选）
 
-Key 只会写入平台本机 `.env`，界面会脱敏显示。被测 Agent 自己的模型 Key
+Key 只会写入平台本机 `.env`，界面会脱敏显示；provider/model 写在 Profile。
+被测 Agent 自己的模型 Key
 仍然放在它自己的项目配置里，不要混在一起。
 
 ## 第一次接入的推荐顺序
@@ -213,12 +218,12 @@ my_agent_eval\
 └── results\
 ```
 
-并通过以下变量接入：
+并在 `projects/<name>.yaml` 中配置：
 
-- `AGENT_EXTRA_PATH`：适配器所在目录
-- `AGENT_PATH`：模块:类名
-- `CASES_DIR`：该 Agent 的用例目录
-- `RESULTS_DIR`：该 Agent 的运行历史目录
+- `agent.extra_paths`：适配器所在目录
+- `agent.path`：模块:类名
+- `cases_dir`：该 Agent 的用例目录
+- `results_dir`：该 Agent 的运行历史目录
 
 不要把不同 Agent 的用例、结果、适配器混在平台根目录里。
 
@@ -226,8 +231,8 @@ my_agent_eval\
 
 **ModuleNotFoundError**
 
-检查 `AGENT_EXTRA_PATH` 是否指向适配器所在目录，`AGENT_PATH` 是否是
-`模块名:类名`。
+检查 Profile 里的 `agent.extra_paths` 是否指向适配器所在目录，
+`agent.path` 是否是 `模块名:类名`。
 
 **Agent 连接失败**
 
